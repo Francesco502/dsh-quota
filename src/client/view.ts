@@ -323,6 +323,40 @@ export function formatClockTime(timestamp: number): string {
   return `${hh}:${mm}`
 }
 
+/** Known English window labels -> concise zh-CN labels; anything else passes through. */
+function qZhLabel(label: string): string {
+  const map: Record<string, string> = {
+    'Weekly Limit': '周限额',
+    '5-Hour Limit': '5 小时限额',
+    '5-Hour Rolling Limit': '5 小时限额',
+    'Monthly Limit': '月限额',
+    'Daily Limit': '日限额',
+    'Codex Credits': 'Codex 余额',
+  }
+  return map[String(label ?? '').trim()] ?? label
+}
+
+/**
+ * Order windows by length so every service lists them the same way
+ * (5h -> day -> week -> month -> balance) instead of by API response order.
+ */
+function qWindowRank(win: MetricWindow): number {
+  if (windowQuotaKind(win) === 'balance') return 90
+  const text = `${win.windowKind ?? ''} ${win.id ?? ''} ${win.label ?? ''}`.toLowerCase()
+  if (/5h|5-hour|hour/.test(text)) return 10
+  if (/daily|day|日/.test(text)) return 20
+  if (/week|周/.test(text)) return 30
+  if (/month|月/.test(text)) return 40
+  return 50
+}
+
+function qSortWindows(windows: MetricWindow[]): MetricWindow[] {
+  return windows
+    .map((win, index) => ({ win, index }))
+    .sort((a, b) => qWindowRank(a.win) - qWindowRank(b.win) || a.index - b.index)
+    .map(item => item.win)
+}
+
 function renderCircleProgress(remainingPercent: number): string {
   const size = 32
   const stroke = 3
@@ -355,11 +389,11 @@ function renderSparklineSvg(points?: QuotaSparklinePoint[]): string {
     ? points.filter((point) => point !== null && point !== undefined && typeof point.r === 'number' && Number.isFinite(point.r))
     : []
   if (valid.length < 2) {
-    return `<span class="spark-empty" title="需要至少 2 个采样点才能绘制趋势">数据积累中</span>`
+    return ''
   }
   const recent = valid.slice(-7)
   if (recent.every((point) => Math.round(point.r) <= 0)) {
-    return `<span class="spark-empty" title="近 7 天没有记录到消耗">近 7 天无消耗</span>`
+    return ''
   }
   const barLabel = (point: QuotaSparklinePoint): string => {
     const date = new Date(point.t)
@@ -1841,6 +1875,100 @@ export function renderQuotaApp(
       .quota-title { font-size: 16px; }
       #btn-refresh { font-size: 12px; }
     }
+
+    /* ---- Window tiles: label + large remainder + bar + reset time ---- */
+    .official-long-card.q-win-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 10px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+    }
+    .q-win-grid > .card-row {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 9px;
+      min-width: 0;
+      padding: 12px 14px;
+      border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
+      border-radius: 10px;
+      background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.04));
+      border-bottom-width: 1px;
+    }
+    .q-win-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 0;
+    }
+    .q-win-head .row-main-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .q-win-pct {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 1px;
+      flex: none;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .q-win-pct b {
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: -0.02em;
+    }
+    .q-win-pct i {
+      font-style: normal;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .q-win-pct em {
+      margin-left: 5px;
+      font-style: normal;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--dsw-alias-label-tertiary, var(--q-fg-3));
+    }
+    .q-win-bar {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--q-track, rgba(0, 0, 0, 0.08));
+      overflow: hidden;
+    }
+    .q-win-bar > span {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      transition: width 0.3s ease;
+    }
+    .q-win-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+    .q-win-foot .row-sub-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--dsw-alias-label-tertiary, var(--q-fg-3));
+      font-size: 11.5px;
+    }
+    .q-win-grid > .card-row:not(.q-win) {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .q-win-bar > span { transition: none; }
+    }
   `
   document.head.appendChild(styleEl)
 
@@ -2267,7 +2395,7 @@ export function renderQuotaApp(
                 const groupKey = `${card.id}::${group.title}::${gIdx}`
                 const isCollapsed = state.collapsedGroups.has(groupKey)
 
-                const rowsHtml = group.windows.map(win => {
+                const rowsHtml = qSortWindows(group.windows).map(win => {
                   const kind = windowQuotaKind(win)
                   const quantified = isQuantified(win)
                   const subText = formatWindowSubtitle(win)
@@ -2283,7 +2411,7 @@ export function renderQuotaApp(
                     return `
                       <div class="card-row">
                         <div class="row-left-content">
-                          <span class="row-main-label" title="${win.label}">${win.label}</span>
+                          <span class="row-main-label" title="${win.label}">${qZhLabel(win.label)}</span>
                           <span class="row-sub-label" title="${subText}">${subText}</span>
                         </div>
                         <div class="row-right-metric">
@@ -2327,15 +2455,23 @@ export function renderQuotaApp(
                   }
 
                   const rem = Math.max(0, Math.min(100, Math.round(win.remainingPercent)))
+                  const qColor = getQuotaStatusColor(rem)
+                  const qLabel = qZhLabel(win.label)
+                  // The subtitle already leads with "已用 N%"; the tile shows the
+                  // remainder, so drop the duplicated prefix and keep the reset time.
+                  const qFoot = String(subText ?? '').replace(/^已用\s*\d+%\s*·\s*/, '')
                   return `
-                    <div class="card-row">
-                      <div class="row-left-content">
-                        <span class="row-main-label" title="${esc(win.label)}">${win.label}</span>
-                        <span class="row-sub-label" title="${esc(subText)}">${subText}</span>
+                    <div class="card-row q-win">
+                      <div class="q-win-head">
+                        <span class="row-main-label" title="${esc(win.label)}">${qLabel}</span>
+                        <span class="q-win-pct" style="color: ${qColor};"><b>${rem}</b><i>%</i><em>剩余</em></span>
                       </div>
-                      <div class="row-right-metric">
+                      <div class="q-win-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${rem}" aria-label="${esc(String(qLabel))} 剩余 ${rem}%">
+                        <span style="width: ${rem}%; background: ${qColor};"></span>
+                      </div>
+                      <div class="q-win-foot">
+                        <span class="row-sub-label" title="${esc(subText)}">${qFoot}</span>
                         ${renderSparklineSvg(card.sparkline)}
-                        ${renderCircleProgress(rem)}
                       </div>
                     </div>
                   `
@@ -2349,7 +2485,7 @@ export function renderQuotaApp(
                       <span>${esc(group.title)} (${group.windows.length})</span>
                       <span class="group-toggle" style="font-size: 11px; opacity: 0.7;">${isCollapsed ? '展开 ▸' : '收起 ▾'}</span>
                     </div>
-                    <div class="official-long-card" style="display: ${isCollapsed ? 'none' : 'block'};">
+                    <div class="official-long-card q-win-grid" style="display: ${isCollapsed ? 'none' : 'grid'};">
                       ${rowsHtml}
                     </div>
                   </div>
@@ -2772,7 +2908,7 @@ export function renderQuotaApp(
             <span class="quota-version-tag">v${PLUGIN_VERSION}</span>
             <span class="quota-updated-tag${dataIsStale ? ' is-stale' : ''}" role="status"
               title="${dataIsStale ? '数据超过两个刷新周期未更新，可能已过期' : '数据最后更新时间'}">${lastUpdatedLabel}${dataIsStale ? ' · 可能已过期' : ''}</span>
-            <span class="quota-refresh-interval" data-goto-prefs role="button" tabindex="0" title="前往偏好设置">每 ${headerRefreshLabel}刷新</span>
+            <span class="quota-refresh-interval" data-goto-prefs role="button" tabindex="0" title="前往偏好设置">${headerRefreshSec >= 3600 ? '手动刷新 · 打开时更新' : `每 ${headerRefreshLabel}刷新`}</span>
             ${state.loading ? '<span class="quota-refresh-interval" role="status">正在刷新…</span>' : ''}
           </div>
           <div class="quota-header-actions">
