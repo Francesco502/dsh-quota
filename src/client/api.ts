@@ -1,8 +1,8 @@
 import { windowQuotaKind, isQuantified } from '../core/types.ts'
-import type { QuotaKind } from '../core/types.ts'
+import type { QuotaKind, AntigravitySource } from '../core/types.ts'
 
 export { windowQuotaKind, isQuantified }
-export type { QuotaKind }
+export type { QuotaKind, AntigravitySource }
 
 export type ProviderCategory = 'ide' | 'domestic_llm' | 'official_cloud' | 'custom_api'
 export type ProxyMode = 'direct' | 'proxy-required' | 'proxy-preferred'
@@ -58,7 +58,14 @@ export interface QuotaSparklinePoint {
 
 export interface SourceProvenance {
   endpoint?: string
-  method?: 'official-summary' | 'model-fallback' | 'local-state' | 'oauth-api' | 'user-balance'
+  method?:
+    | 'official-summary'
+    | 'model-fallback'
+    | 'local-state'
+    | 'oauth-api'
+    | 'user-balance'
+    | 'official-cli'
+    | 'local-cache'
   timestamp: number
   partial?: boolean
   host?: string
@@ -124,6 +131,9 @@ export interface AccountConfigItem {
   baseUrl?: string
   sessionToken?: string
   autoDetectLocal?: boolean
+  source?: AntigravitySource
+  cliPath?: string
+  homeDir?: string
   oauth?: any
   extra?: Record<string, any>
 }
@@ -156,7 +166,16 @@ export interface QuotaConfig {
   deepseek?: { enabled?: boolean; apiKey?: string; baseUrl?: string; name?: string }
   cursor?: { enabled?: boolean; autoDetectLocal?: boolean; sessionToken?: string; name?: string }
   codex?: { enabled?: boolean; autoDetectLocal?: boolean; oauth?: any; name?: string; syncLocalAuth?: boolean }
-  antigravity?: { enabled?: boolean; autoDetectLocal?: boolean; oauth?: any; name?: string }
+  antigravity?: {
+    enabled?: boolean
+    source?: AntigravitySource
+    cliPath?: string
+    homeDir?: string
+    cachePath?: string
+    autoDetectLocal?: boolean
+    oauth?: any
+    name?: string
+  }
   opencode_go?: { enabled?: boolean; apiKey?: string; baseUrl?: string; name?: string }
   github_copilot?: { enabled?: boolean; token?: string; autoDetectLocal?: boolean; name?: string }
   openai_billing?: { enabled?: boolean; apiKey?: string; baseUrl?: string; name?: string }
@@ -363,13 +382,6 @@ export class QuotaClientApi {
   async startCodexLogin(): Promise<string> {
     const res = await quotaFetch('api/dsh-quota/auth/codex/start')
     if (!res.ok) throw new Error(`启动 Codex 登录失败 (${res.status})`)
-    const data = await res.json()
-    return data.authUrl
-  }
-
-  async startAntigravityLogin(): Promise<string> {
-    const res = await quotaFetch('api/dsh-quota/auth/antigravity/start')
-    if (!res.ok) throw new Error(`启动 Antigravity 登录失败 (${res.status})`)
     const data = await res.json()
     return data.authUrl
   }

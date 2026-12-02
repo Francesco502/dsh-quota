@@ -1,4 +1,4 @@
-# dsh-quota v0.4.6 - Cordis patch layer
+# dsh-quota v0.5.0 - Cordis patch layer
 - insert:
     - id: ui-quota-monitor
       name: '@francescoli/dsh-quota'

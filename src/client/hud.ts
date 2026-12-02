@@ -931,8 +931,8 @@ export function mountQuotaHud(controller: QuotaController, options: HudMountOpti
     const group = groupTitle.toLowerCase()
     const windowId = (window.id || '').toLowerCase()
     if (provider === 'antigravity') {
-      if (group.includes('gemini') || windowId.includes('gemini')) return 'GEM'
-      if (group.includes('claude') || group.includes('gpt') || windowId.includes('claude')) return 'CLD'
+      if (group.includes('gemini') || windowId.includes('gemini') || windowId.includes('argon')) return 'GEM'
+      if (group.includes('claude') || group.includes('gpt') || windowId.includes('claude') || windowId.includes('3p')) return 'CLD'
     }
     if (provider === 'cursor') {
       if (windowId === 'cursor-auto') return 'FAST'
@@ -953,20 +953,23 @@ export function mountQuotaHud(controller: QuotaController, options: HudMountOpti
     // Flexible match for antigravity weekly / 5h
     if (cardProvider === 'antigravity') {
       const isWeekly = windowId.toLowerCase().includes('weekly')
-      const isGemini = groupTitle.toLowerCase().includes('gemini') || windowId.toLowerCase().includes('gemini')
-      const isClaude = groupTitle.toLowerCase().includes('claude') || groupTitle.toLowerCase().includes('gpt') || windowId.toLowerCase().includes('claude')
+      const isArgon = groupTitle.toLowerCase().includes('argon') || windowId.toLowerCase().includes('argon')
+      const isGemini = !isArgon && (groupTitle.toLowerCase().includes('gemini') || windowId.toLowerCase().includes('gemini'))
+      const isClaude = groupTitle.toLowerCase().includes('claude') || groupTitle.toLowerCase().includes('gpt') || windowId.toLowerCase().includes('claude') || windowId.toLowerCase().includes('3p')
       for (const sel of selectedMetrics) {
         if (typeof sel !== 'string' || !sel.startsWith('antigravity::')) continue
         if (sel.includes('__none__')) return false
         const lower = decodeURIComponent(sel).toLowerCase()
         const selWeekly = lower.includes('weekly') || lower.includes('周')
         const sel5h = lower.includes('5h') || lower.includes('5-hour') || lower.includes('five') || lower.includes('5小时')
-        const selGemini = lower.includes('gemini')
-        const selClaude = lower.includes('claude') || lower.includes('gpt')
+        const selArgon = lower.includes('argon')
+        const selGemini = !selArgon && lower.includes('gemini')
+        const selClaude = lower.includes('claude') || lower.includes('gpt') || lower.includes('3p')
 
+        if (isArgon && selArgon && ((isWeekly && selWeekly) || (!isWeekly && sel5h))) return true
         if (isGemini && selGemini && ((isWeekly && selWeekly) || (!isWeekly && sel5h))) return true
         if (isClaude && selClaude && ((isWeekly && selWeekly) || (!isWeekly && sel5h))) return true
-        if ((isWeekly && selWeekly) || (!isWeekly && sel5h)) return true
+        if (!selArgon && !selGemini && !selClaude && ((isWeekly && selWeekly) || (!isWeekly && sel5h))) return true
       }
     }
 

@@ -411,11 +411,12 @@ export class QuotaManager {
       new CustomApiProvider(),
     ]
     for (const p of list) {
-      // OAuth providers refresh access tokens in memory while fetching. Persist the
-      // refreshed pair immediately, otherwise a restart replays a stale token and a
-      // rotated refresh token is lost.
-      ;(p as any).onTokenRefreshed = (info: { accessToken?: string; refreshToken?: string; expiresAt?: number }) => {
-        this.persistRefreshedTokens(p.name, info)
+      // OAuth providers (Codex) refresh access tokens in memory while fetching. Persist
+      // the refreshed pair immediately so a restart does not replay a stale token.
+      if (p.name === 'codex') {
+        ;(p as any).onTokenRefreshed = (info: { accessToken?: string; refreshToken?: string; expiresAt?: number }) => {
+          this.persistRefreshedTokens(p.name, info)
+        }
       }
       this.providers.set(p.name, p)
     }
@@ -461,7 +462,7 @@ export class QuotaManager {
         this.config = {
           deepseek: { enabled: true },
           cursor: { enabled: true, autoDetectLocal: false },
-          antigravity: { enabled: true, autoDetectLocal: false },
+          antigravity: { enabled: true, source: 'auto' },
           codex: { enabled: true, autoDetectLocal: false },
           github_copilot: { enabled: true, autoDetectLocal: false },
           openai_billing: { enabled: false },
@@ -490,7 +491,7 @@ export class QuotaManager {
       this.config = {
         deepseek: { enabled: true },
         cursor: { enabled: true, autoDetectLocal: false },
-        antigravity: { enabled: true, autoDetectLocal: false },
+        antigravity: { enabled: true, source: 'auto' },
         codex: { enabled: true, autoDetectLocal: false },
         github_copilot: { enabled: true, autoDetectLocal: false },
         opencode_go: { enabled: true },
@@ -516,7 +517,24 @@ export class QuotaManager {
       deepseek: { ...current.deepseek, ...unmasked.deepseek },
       cursor: { ...current.cursor, ...unmasked.cursor },
       codex: { ...current.codex, ...unmasked.codex },
-      antigravity: { ...current.antigravity, ...unmasked.antigravity },
+      antigravity: (() => {
+        const next = { ...current.antigravity, ...unmasked.antigravity }
+        if (
+          unmasked.antigravity &&
+          Object.prototype.hasOwnProperty.call(unmasked.antigravity, 'oauth') &&
+          unmasked.antigravity.oauth === undefined
+        ) {
+          delete next.oauth
+        }
+        if (
+          unmasked.antigravity &&
+          Object.prototype.hasOwnProperty.call(unmasked.antigravity, 'autoDetectLocal') &&
+          unmasked.antigravity.autoDetectLocal === undefined
+        ) {
+          delete next.autoDetectLocal
+        }
+        return next
+      })(),
       github_copilot: { ...current.github_copilot, ...unmasked.github_copilot },
       openai_billing: { ...current.openai_billing, ...unmasked.openai_billing },
       claude: { ...current.claude, ...unmasked.claude },

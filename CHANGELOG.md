@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-02
+
+### Added
+- **官方 `agy` CLI 额度通道 (`src/providers/antigravity-cli.ts`)**：通过调用未修改的官方 `agy --output-format json --print /usage` 获取 Google Antigravity 额度池（Gemini 5h / 周池、Claude/GPT `3p-*` 池与 Argon 独立周池），支持 `cliPath` 自定义、多账号隔离 `homeDir`（设置 `HOME` / `GEMINI_CLI_HOME` / `ANTIGRAVITY_GEMINI_DIR` / `ANTIGRAVITY_APP_DATA_DIR` / `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`）、代理透传与脱敏错误映射。
+- **零凭据本地缓存兜底**：支持只读解析 `~/.gemini/antigravity/plugin_data/agy-powertools/quota-samples.json`，当 CLI 暂不可用时自动降级展示本地采样缓存（标注 `本地缓存` 来源徽标与 `partial`/`stale` 状态）。
+- **Antigravity 数据源配置与 UI 改造**：配置抽屉新增 `antigravity.source`（`auto` | `cli` | `cache`）、`cliPath`、`homeDir`；数据来源徽标新增 `CLI` 与 `本地缓存`。
+
+### Changed
+- **BREAKING — Antigravity 数据获取与认证方式变更**：默认数据源改为 `auto`（`cli` → `cache`）。未安装 `agy` CLI 或未登录时，卡片保持错误态展示安装与 `agy` 登录引导（而非静默消失）。
+- **HUD 与指标选择器兼容官方 `3p-*` 桶 ID**：`view.ts` 与 `hud.ts` 同步识别 `3p-weekly` / `3p-5h` 与 `gemini-argon-wtu-weekly`，保留既有 HUD 勾选项兼容性。
+- **迁移步骤**：请安装官方 `agy` CLI 并在终端执行 `agy` 完成登录；原 `antigravity.oauth` 配置不再读取或刷新，建议在设置中重新保存或手动从 `~/.dsh/quota-config.json` 与 `~/.dsh/quota-secrets.json` 清理旧凭据。
+
+### Removed
+- **彻底移除违反 Google Antigravity 服务条款 §6(a) 的内部接口与自建 OAuth 流程**：删除 `buildHubUserAgent`、`daily-cloudcode-pa.googleapis.com` / `cloudcode-pa.googleapis.com` 调用、`state.vscdb` Token 提取、内置 Google OAuth `client_id` / `client_secret`、`oauth2.googleapis.com/token` 刷新及 `startAntigravityLogin` 回环服务器；`/api/dsh-quota/auth/antigravity/start` 路由现返回 HTTP `410` 迁移提示。
+
+### Security
+- 对 `agy` CLI 错误诊断实施严格脱敏（遮罩 `code_challenge`、`state`、`Bearer` 与 URL userinfo），`VALIDATION_REQUIRED` 二次验证链接仅放行白名单 `https://accounts.google.com/v3/signin/continue?...`。
+- 流式监听 `agy` stderr 时过滤 glog 日志前缀行，仅在出现交互登录提示时提前中止，避免 60 秒阻塞与误杀正常请求。
+
 ## [0.4.6] - 2026-11-16
 
 ### Fixed

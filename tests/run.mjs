@@ -480,12 +480,12 @@ try {
 
   // 26. OAuth tokens survive the split while non-secret oauth fields stay readable
   const oauthMgr = new QuotaManager()
-  oauthMgr.saveConfig({ antigravity: { enabled: true, oauth: { accessToken: 'ya29.regression', refreshToken: '1//r', email: 'x@y.z', expiresAt: 42 } } })
+  oauthMgr.saveConfig({ codex: { enabled: true, oauth: { accessToken: 'codex.regression', refreshToken: 'rt_1', accountId: 'acct_1', expiresAt: 42 } } })
   const oauthReload = new QuotaManager()
-  assert.equal(oauthReload.getConfig().antigravity?.oauth?.accessToken, 'ya29.regression', 'oauth access token must reload from the secrets file')
-  assert.equal(oauthReload.getConfig().antigravity?.oauth?.email, 'x@y.z', 'non-secret oauth fields stay in the readable config')
+  assert.equal(oauthReload.getConfig().codex?.oauth?.accessToken, 'codex.regression', 'oauth access token must reload from the secrets file')
+  assert.equal(oauthReload.getConfig().codex?.oauth?.expiresAt, 42, 'non-secret oauth fields stay in the readable config')
   const oauthPublic = readFileSyncTest(join(process.env.DSH_HOME, 'quota-config.json'), 'utf8')
-  assert.ok(!oauthPublic.includes('ya29.regression'), 'oauth token must not remain in the readable config')
+  assert.ok(!oauthPublic.includes('codex.regression'), 'oauth token must not remain in the readable config')
   console.log('✓ oauth tokens split out and restored on boot')
 
   // 27. The proxy URL (which can carry user:password) is a secret too

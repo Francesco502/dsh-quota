@@ -445,10 +445,6 @@ export class QuotaController {
     return this.api.startCodexLogin()
   }
 
-  async startAntigravityLogin(): Promise<string> {
-    return this.api.startAntigravityLogin()
-  }
-
   async connectCursor(): Promise<AuthCardItem | undefined> {
     return this.api.connectCursor()
   }

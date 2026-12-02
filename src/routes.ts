@@ -307,17 +307,11 @@ export function makeQuotaRoutes(manager: QuotaManager): Route[] {
     {
       kind: 'exact',
       path: '/api/dsh-quota/auth/antigravity/start',
-      handler: guarded(async (req: any, res: any) => {
-        const cfg = manager.getConfig()
-        const { authUrl } = await manager.oauthManager.startAntigravityLogin((tokens) => {
-          const current = manager.getConfig()
-          manager.saveConfig({
-            ...current,
-            antigravity: { enabled: true, autoDetectLocal: true, oauth: tokens },
-          })
-          void manager.getQuotaCards(true).catch(() => {})
-        }, cfg.httpProxy, cfg.proxyMode)
-        sendJson(res, 200, { ok: true, authUrl })
+      handler: guarded(async (_req: any, res: any) => {
+        sendJson(res, 410, {
+          ok: false,
+          error: 'v0.5.0 已移除内置 Google OAuth 登录以遵守 Google Antigravity 服务条款 §6(a)；请安装官方 agy CLI 并在终端运行 agy 完成登录。',
+        })
       }),
     },
     {

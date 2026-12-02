@@ -12,13 +12,27 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { CodexProvider } from '../src/providers/codex.ts'
 import { CursorProvider } from '../src/providers/cursor.ts'
 import { AntigravityProvider } from '../src/providers/antigravity.ts'
+import {
+  AgyCliError,
+  buildAgyCliEnv,
+  extractVerificationUrl,
+  parseAgyPowertoolsCache,
+  parseAgyUsageOutput,
+  redactSensitiveText,
+  runAgyUsageCli,
+} from '../src/providers/antigravity-cli.ts'
 import { OpenCodeGoProvider } from '../src/providers/opencode-go.ts'
 import { CustomApiProvider } from '../src/providers/custom-api.ts'
 import { OpenAIBillingProvider } from '../src/providers/openai-billing.ts'
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 const JSON_HEADERS = { 'content-type': 'application/json' }
 
@@ -307,125 +321,325 @@ test('cursor: 401 yields an error card', async () => {
 })
 
 // ---------------------------------------------------------------------------
-// antigravity
+// antigravity (official agy CLI + agy-powertools local cache)
 // ---------------------------------------------------------------------------
 
-test('antigravity: null remainingFraction is unknown, valid bucket is usage', async () => {
-  const controller = new AbortController()
-  const { card, calls } = await withFetch(
-    [{
-      match: 'retrieveUserQuotaSummary',
-      body: {
-        plan: 'Ultra',
-        groups: [{
-          displayName: 'Gemini',
-          buckets: [
-            { bucketId: 'gemini-weekly', window: 'WINDOW_WEEKLY', remainingFraction: null },
-            { bucketId: 'gemini-5h', window: 'WINDOW_5_HOUR', remainingFraction: 0.4, resetTime: '2026-11-07T00:00:00.000Z' },
-          ],
-        }],
+test('antigravity (cli): parses 3p-* Claude, Argon, null fraction, and ignores Argon in description', async () => {
+  const payload = {
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        plan_name: 'Ultra',
+        groups: [
+          {
+            name: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Neon, Orchestrator (Argon)',
+            buckets: [
+              { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.92, reset_time: '2026-12-08T06:22:17Z', disabled: false },
+              { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.94, reset_time: '2026-12-02T06:59:50Z', disabled: false },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.79, reset_time: '2026-12-02T07:28:02Z', disabled: false },
+              { id: '3p-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.88, reset_time: '2026-12-02T06:59:02Z', disabled: false },
+            ],
+          },
+          {
+            name: 'Gemini 4 Argon',
+            buckets: [
+              { id: 'gemini-argon-wtu-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: null },
+            ],
+          },
+        ],
       },
-    }],
-    async (calls) => {
-      const res = await new AntigravityProvider().fetchCard(
-        baseConfig(),
-        { id: 'ag-1', provider: 'antigravity', oauth: { accessToken: 'ag-token', email: 'ag@example.com' } },
-        controller.signal,
-      )
-      return { card: res.card, calls }
     },
-  )
+  }
 
-  const windows = windowsOf(card)
-  const unknown = windows.find((w) => w.id === 'gemini-weekly')
-  const valid = windows.find((w) => w.id === 'gemini-5h')
-  assert.equal(unknown.quotaKind, 'unknown')
-  assertNoPercent(unknown, 'antigravity null remainingFraction')
-  assert.equal(unknown.status, 'unknown')
-  assert.notEqual(unknown.status, 'exhausted')
+  const provider = new AntigravityProvider({
+    resolveCliPath: () => '/usr/local/bin/agy',
+    runCli: async () => ({ usage: parseAgyUsageOutput(payload), raw: payload }),
+  })
 
-  assert.equal(valid.quotaKind, 'usage')
-  assert.equal(valid.remainingPercent, 40)
-  assert.equal(valid.usedPercent, 60)
+  const { card } = await provider.fetchCard(baseConfig(), { id: 'ag-1', provider: 'antigravity' })
   assert.equal(card.status, 'ok')
-  assertSignalsWired(calls, controller)
+  assert.equal(card.plan, 'Ultra')
+  assert.equal(card.sourceProvenance.method, 'official-cli')
+  assert.equal(card.sourceProvenance.host, 'agy-cli')
+  assert.equal(card.sourceProvenance.partial, false)
+
+  const geminiGroup = card.groups.find((g) => g.title === 'Gemini Models')
+  assert.equal(geminiGroup.poolType, 'gemini', 'group.description mentioning Argon must not reclassify Gemini Models')
+  assert.equal(geminiGroup.windows.find((w) => w.id === 'gemini-weekly')?.remainingPercent, 92)
+
+  const claudeGroup = card.groups.find((g) => g.poolType === 'claude_gpt')
+  assert.equal(claudeGroup.windows.find((w) => w.id === '3p-weekly')?.remainingPercent, 79)
+  assert.equal(claudeGroup.windows.find((w) => w.id === '3p-5h')?.remainingPercent, 88)
+
+  const argonWin = card.groups.find((g) => g.poolType === 'argon')?.windows[0]
+  assert.equal(argonWin.quotaKind, 'unknown')
+  assert.equal(argonWin.status, 'unknown')
+  assertNoPercent(argonWin, 'antigravity cli null remaining_fraction')
 })
 
-test('antigravity: empty groups + empty fallback is a partial card, not blank ok', async () => {
-  const card = await withFetch(
-    [
-      { match: 'retrieveUserQuotaSummary', body: { groups: [] } },
-      { match: 'fetchAvailableModels', body: { models: {} } },
-    ],
-    async () => {
-      const res = await new AntigravityProvider().fetchCard(
-        baseConfig(),
-        { id: 'ag-1', provider: 'antigravity', oauth: { accessToken: 'ag-token', email: 'ag@example.com' } },
-      )
-      return res.card
-    },
-  )
+test('antigravity (cli): empty groups returns partial ok card (A26)', async () => {
+  const payload = { status: 'SUCCESS', command: { name: 'usage', data: { groups: [] } } }
+  const provider = new AntigravityProvider({
+    resolveCliPath: () => '/usr/local/bin/agy',
+    runCli: async () => ({ usage: parseAgyUsageOutput(payload), raw: payload }),
+  })
 
-  assert.notEqual(card.status, 'error')
+  const { card } = await provider.fetchCard(baseConfig(), { id: 'ag-1', provider: 'antigravity', source: 'cli' })
+  assert.equal(card.status, 'ok')
+  assert.equal(card.sourceProvenance.method, 'official-cli')
   assert.equal(card.sourceProvenance.partial, true)
   const windows = windowsOf(card)
   assert.equal(windows.length, 1)
   assert.equal(windows[0].quotaKind, 'unknown')
-  assertNoPercent(windows[0], 'antigravity no data')
-  assert.match(windows[0].subtitle, /未返回/)
+  assertNoPercent(windows[0], 'antigravity cli empty groups')
 })
 
-test('antigravity: fallback models path produces real percentages and partial provenance', async () => {
-  const card = await withFetch(
-    [
-      { match: 'retrieveUserQuotaSummary', body: { groups: [] } },
+test('antigravity (cli): missing binary yields error card with install guide (never disabled)', async () => {
+  const provider = new AntigravityProvider({
+    resolveCliPath: () => undefined,
+    readCache: () => null,
+  })
+  const { card } = await provider.fetchCard(baseConfig())
+  assert.equal(card.status, 'error')
+  assert.notEqual(card.status, 'disabled')
+  assert.match(card.error, /agy CLI/)
+  assert.match(card.error, /6\(a\)/)
+})
+
+test('antigravity (cli): early-aborts on interactive auth prompt and redacts secrets', async () => {
+  const { mkdtempSync, writeFileSync, chmodSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cli-stub-'))
+  try {
+    const started = Date.now()
+    const authStub = join(dir, 'agy-auth-stub.mjs')
+    writeFileSync(
+      authStub,
+      `#!${process.execPath}
+process.stderr.write('Authentication required. Please visit the URL to log in:\\n');
+process.stderr.write('  https://accounts.google.com/o/oauth2/auth?code_challenge=SECRET_CHAL_999&state=SECRET_STATE_888\\n');
+process.stderr.write('Waiting for authentication (timeout 60s)...\\n');
+setTimeout(() => {}, 10000);
+`,
+      'utf8',
+    )
+    chmodSync(authStub, 0o755)
+
+    let caught
+    try {
+      await runAgyUsageCli({ cliPath: authStub, timeoutMs: 10_000 })
+    } catch (err) {
+      caught = err
+    }
+    const elapsed = Date.now() - started
+    assert.ok(caught instanceof AgyCliError)
+    assert.equal(caught.code, 'not-logged-in')
+    assert.ok(elapsed < 4000, `must early-abort instead of waiting 60s (elapsed=${elapsed}ms)`)
+    assert.ok(!caught.message.includes('SECRET_CHAL_999'))
+    assert.ok(!caught.message.includes('SECRET_STATE_888'))
+
+    const glogSuccessStub = join(dir, 'agy-glog-ok.mjs')
+    writeFileSync(
+      glogSuccessStub,
+      `#!${process.execPath}
+process.stderr.write('W1202 10:52:49.058601 23 cache.go:269] Cache(userInfo): Singleflight refresh failed: error getting token source: You are not logged into Antigravity.\\n');
+process.stdout.write(JSON.stringify({
+  status: 'SUCCESS',
+  command: {
+    name: 'usage',
+    data: {
+      groups: [{ name: 'Gemini Models', buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.75 }] }]
+    }
+  }
+}));
+`,
+      'utf8',
+    )
+    chmodSync(glogSuccessStub, 0o755)
+
+    const okRes = await runAgyUsageCli({ cliPath: glogSuccessStub, timeoutMs: 5_000 })
+    assert.equal(okRes.usage.groups.length, 1)
+    assert.equal(okRes.usage.groups[0].windows[0].remainingPercent, 75)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('antigravity (cli): redacts secrets and extracts only allowlisted VALIDATION_REQUIRED URL', async () => {
+  const redacted = redactSensitiveText(
+    'https://user:pass123@proxy.local?code_challenge=abc&state=xyz Bearer tok_1234567890 {"refresh_token":"1//secret"}',
+  )
+  assert.ok(!redacted.includes('pass123'))
+  assert.ok(!redacted.includes('abc'))
+  assert.ok(!redacted.includes('xyz'))
+  assert.ok(!redacted.includes('tok_1234567890'))
+  assert.ok(!redacted.includes('1//secret'))
+
+  const validUrl =
+    'https://accounts.google.com/v3/signin/continue?continue=https%3A%2F%2Fdevelopers.google.com%2Fgemini-code-assist%2Fauth%2Fauth_success_gemini&dsh=1'
+  assert.equal(extractVerificationUrl(`403 VALIDATION_REQUIRED: verify your account at ${validUrl}`), validUrl)
+  assert.equal(
+    extractVerificationUrl('403 VALIDATION_REQUIRED: https://evil.example/signin?continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini'),
+    undefined,
+  )
+
+  const provider = new AntigravityProvider({
+    resolveCliPath: () => '/usr/local/bin/agy',
+    runCli: async () => {
+      throw new AgyCliError('verification-required', 'Google 要求验证账号', validUrl)
+    },
+    readCache: () => null,
+  })
+  const { card } = await provider.fetchCard(baseConfig())
+  assert.equal(card.status, 'error')
+  assert.ok(card.error.includes(validUrl))
+})
+
+test('antigravity (cache): parses agy-powertools quota-samples.json with latest cycle & Argon/3p', async () => {
+  const now = 1796180000000
+  const samples = [
+    { id: 'user@example.com::gemini-weekly', resetTimeMs: 1795872300000, active: true, lastAt: 1795417517896 },
+    {
+      id: 'user@example.com::gemini-weekly',
+      resetTimeMs: 1796286332000,
+      active: true,
+      lastAt: 1796179700000,
+      checkpoints: [{ atMs: 1796179600000, fraction: 0.6 }],
+      pendingCheckpoint: { atMs: 1796179700000, fraction: 0.55 },
+    },
+    {
+      id: 'user@example.com::3p-weekly',
+      resetTimeMs: 1796196482000,
+      active: true,
+      lastAt: 1796179797185,
+      checkpoints: [{ atMs: 1796179797185, fraction: 0.25 }],
+    },
+    {
+      id: 'user@example.com::gemini-argon-wtu-weekly',
+      resetTimeMs: 1796300000000,
+      active: true,
+      lastAt: 1796179790000,
+      checkpoints: [{ atMs: 1796179790000, fraction: 0.87 }],
+    },
+  ]
+
+  const parsed = parseAgyPowertoolsCache(samples, { now, cachePath: '/tmp/quota-samples.json' })
+  assert.ok(parsed)
+  assert.equal(parsed.accountEmail, 'user@example.com')
+  assert.equal(parsed.stale, false)
+
+  const provider = new AntigravityProvider({
+    readCache: () => parsed,
+  })
+  const { card } = await provider.fetchCard(baseConfig({ antigravity: { source: 'cache' } }))
+  assert.equal(card.status, 'ok')
+  assert.equal(card.account, 'user@example.com')
+  assert.equal(card.sourceProvenance.method, 'local-cache')
+  assert.equal(card.sourceProvenance.host, 'agy-powertools')
+  assert.equal(card.sourceProvenance.partial, true)
+  const wins = windowsOf(card)
+  assert.equal(wins.find((w) => w.id === 'gemini-weekly')?.remainingPercent, 55)
+  assert.equal(wins.find((w) => w.id === '3p-weekly')?.remainingPercent, 25)
+  assert.equal(wins.find((w) => w.id === 'gemini-argon-wtu-weekly')?.remainingPercent, 87)
+})
+
+test('antigravity (auto): falls back to local cache on CLI failure, respects cli-only & abort', async () => {
+  const cached = {
+    groups: [
       {
-        match: 'fetchAvailableModels',
-        body: {
-          models: {
-            'gemini-2.5-pro': {
-              displayName: 'Gemini 2.5 Pro',
-              quotaInfo: { remainingFraction: 0.25, resetTime: '2026-11-07T00:00:00.000Z' },
-            },
-          },
-        },
+        id: 'antigravity-pool-gemini',
+        title: 'Gemini Models',
+        poolType: 'gemini',
+        windows: [{ id: 'gemini-5h', label: '5-Hour Limit', quotaKind: 'usage', status: 'active', remainingPercent: 80, usedPercent: 20 }],
       },
     ],
-    async () => {
-      const res = await new AntigravityProvider().fetchCard(
-        baseConfig(),
-        { id: 'ag-1', provider: 'antigravity', oauth: { accessToken: 'ag-token', email: 'ag@example.com' } },
-      )
-      return res.card
-    },
-  )
+    accountEmail: 'fallback@example.com',
+    updatedAtMs: Date.now(),
+    stale: false,
+    cachePath: '/tmp/quota-samples.json',
+  }
 
-  const windows = windowsOf(card)
-  assert.equal(windows.length, 1)
-  assert.equal(windows[0].quotaKind, 'usage')
-  assert.equal(windows[0].remainingPercent, 25)
-  assert.equal(windows[0].usedPercent, 75)
-  assert.equal(card.sourceProvenance.method, 'model-fallback')
-  assert.equal(card.sourceProvenance.partial, true)
-  assert.equal(card.status, 'ok')
+  let cacheReads = 0
+  const provider = new AntigravityProvider({
+    resolveCliPath: () => '/usr/local/bin/agy',
+    runCli: async () => {
+      throw new AgyCliError('not-logged-in', '未登录')
+    },
+    readCache: () => {
+      cacheReads += 1
+      return cached
+    },
+  })
+
+  const autoRes = await provider.fetchCard(baseConfig({ antigravity: { source: 'auto' } }))
+  assert.equal(autoRes.card.status, 'ok')
+  assert.equal(autoRes.card.sourceProvenance.method, 'local-cache')
+  assert.equal(cacheReads, 1)
+
+  const cliOnlyRes = await provider.fetchCard(baseConfig({ antigravity: { source: 'cli' } }))
+  assert.equal(cliOnlyRes.card.status, 'error')
+  assert.equal(cacheReads, 1, 'source: cli must not fall back to cache')
+
+  const aborted = new AbortController()
+  aborted.abort()
+  const abortedRes = await provider.fetchCard(baseConfig({ antigravity: { source: 'auto' } }), undefined, aborted.signal)
+  assert.equal(abortedRes.card.status, 'error')
+  assert.equal(cacheReads, 1, 'aborted call must not fall back to cache')
 })
 
-test('antigravity: 401 on every endpoint is an error card', async () => {
-  const card = await withFetch(
-    [
-      { match: 'retrieveUserQuotaSummary', status: 401, body: '{}' },
-      { match: 'fetchAvailableModels', status: 401, body: '{}' },
-    ],
-    async () => {
-      const res = await new AntigravityProvider().fetchCard(
-        baseConfig(),
-        { id: 'ag-1', provider: 'antigravity', oauth: { accessToken: 'ag-token', email: 'ag@example.com' } },
-      )
-      return res.card
-    },
-  )
-  assert.equal(card.status, 'error')
-  assert.match(card.error, /401/)
+test('antigravity: buildAgyCliEnv sets multi-account isolation and respects proxyMode', () => {
+  const isolated = buildAgyCliEnv({
+    parentEnv: { PATH: '/usr/bin', HTTPS_PROXY: 'http://127.0.0.1:7897' },
+    platform: 'darwin',
+    homeDir: '/tmp/agy-acc-2',
+    proxyMode: 'direct',
+  })
+  assert.equal(isolated.HOME, '/tmp/agy-acc-2')
+  assert.equal(isolated.GEMINI_CLI_HOME, '/tmp/agy-acc-2/.gemini')
+  assert.equal(isolated.ANTIGRAVITY_GEMINI_DIR, '/tmp/agy-acc-2/.gemini')
+  assert.equal(isolated.ANTIGRAVITY_APP_DATA_DIR, '/tmp/agy-acc-2/.gemini/antigravity-cli')
+  assert.equal(isolated.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1')
+  assert.equal(isolated.HTTPS_PROXY, undefined, 'proxyMode: direct must strip ambient proxy vars')
+
+  const proxied = buildAgyCliEnv({
+    parentEnv: { PATH: '/usr/bin', NO_PROXY: 'corp.internal' },
+    platform: 'darwin',
+    httpProxy: 'http://127.0.0.1:8080',
+    proxyMode: 'proxy-required',
+  })
+  assert.equal(proxied.HTTPS_PROXY, 'http://127.0.0.1:8080')
+  assert.match(proxied.NO_PROXY, /corp\.internal/)
+  assert.match(proxied.NO_PROXY, /127\.0\.0\.1/)
+})
+
+test('antigravity: static ToS §6(a) compliance guard (no cloudcode-pa / hub UA / OAuth secrets)', () => {
+  const files = [
+    'src/providers/antigravity.ts',
+    'src/providers/antigravity-cli.ts',
+    'src/core/oauth.ts',
+  ]
+  const forbidden = [
+    'cloudcode-pa',
+    'retrieveUserQuotaSummary',
+    'fetchAvailableModels',
+    'buildHubUserAgent',
+    'oauth2.googleapis.com/token',
+    '1071006060591',
+    'GOCSPX',
+  ]
+  for (const rel of files) {
+    const content = readFileSync(join(REPO_ROOT, rel), 'utf8')
+    for (const token of forbidden) {
+      assert.equal(content.includes(token), false, `${rel} must not contain "${token}"`)
+    }
+  }
 })
 
 // ---------------------------------------------------------------------------

@@ -6,7 +6,7 @@
  * so the bundle keeps the same named exports the previous hand-concatenated build had.
  *
  * @package dsh-quota
- * @version 0.4.6
+ * @version 0.5.0
  */
 export { apply, inject, VERSION } from './index.ts'
 
@@ -29,7 +29,20 @@ export {
 export { DeepSeekProvider } from './providers/deepseek.ts'
 export { CursorProvider } from './providers/cursor.ts'
 export { CodexProvider } from './providers/codex.ts'
-export { AntigravityProvider } from './providers/antigravity.ts'
+export { AntigravityProvider, normalizeAntigravitySource } from './providers/antigravity.ts'
+export {
+  AgyCliError,
+  agyCliCandidates,
+  buildAgyCliEnv,
+  defaultAgyCachePath,
+  extractVerificationUrl,
+  parseAgyPowertoolsCache,
+  parseAgyUsageOutput,
+  readAgyPowertoolsCache,
+  redactSensitiveText,
+  resolveAgyCliPath,
+  runAgyUsageCli,
+} from './providers/antigravity-cli.ts'
 export { GitHubCopilotProvider } from './providers/copilot.ts'
 export { OpenAIBillingProvider } from './providers/openai-billing.ts'
 export { ClaudeProvider } from './providers/claude.ts'

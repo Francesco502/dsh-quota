@@ -1,12 +1,13 @@
 /**
  * Data structures for Quota tracking & Single Long Card UI
- * @version 0.4.6
+ * @version 0.5.0
  */
 
-export const PLUGIN_VERSION = '0.4.6'
+export const PLUGIN_VERSION = '0.5.0'
 
 export type ProviderCategory = 'ide' | 'domestic_llm' | 'official_cloud' | 'custom_api'
 export type ProxyMode = 'direct' | 'proxy-required' | 'proxy-preferred'
+export type AntigravitySource = 'auto' | 'cli' | 'cache'
 
 /**
  * What a window actually measures. This is the single source of truth for whether
@@ -92,7 +93,14 @@ export interface QuotaSparklinePoint {
 
 export interface SourceProvenance {
   endpoint?: string
-  method?: 'official-summary' | 'model-fallback' | 'local-state' | 'oauth-api' | 'user-balance'
+  method?:
+    | 'official-summary'
+    | 'model-fallback'
+    | 'local-state'
+    | 'oauth-api'
+    | 'user-balance'
+    | 'official-cli'
+    | 'local-cache'
   timestamp: number
   partial?: boolean
   host?: string
@@ -158,6 +166,9 @@ export interface AccountConfigItem {
   baseUrl?: string
   sessionToken?: string
   autoDetectLocal?: boolean
+  source?: AntigravitySource
+  cliPath?: string
+  homeDir?: string
   oauth?: any
   extra?: Record<string, any>
 }
@@ -209,8 +220,14 @@ export interface QuotaConfig {
   }
   antigravity?: {
     enabled?: boolean
+    source?: AntigravitySource
+    cliPath?: string
+    homeDir?: string
+    cachePath?: string
+    /** @deprecated Ignored since 0.5.0; kept optional for legacy config tolerance. */
     autoDetectLocal?: boolean
     name?: string
+    /** @deprecated Removed in 0.5.0 (ToS §6(a)); never read or sent. */
     oauth?: {
       accessToken?: string
       refreshToken?: string

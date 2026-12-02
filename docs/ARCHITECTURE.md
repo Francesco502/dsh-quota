@@ -42,13 +42,13 @@
 1. **Host 核心层 (`src/core/`)**：
    - `manager.ts`：配额管理器总控，负责调度各 Provider、聚合响应、统一缓存与持久化配置；
    - `fetch.ts`：带代理与超时的统一网络请求封装；
-   - `oauth.ts`：本地轻量 OAuth 回调 HTTP 服务；
+   - `oauth.ts`：Codex 本地轻量 OAuth 回调 HTTP 服务；
    - `types.ts`：通用配额数据模型定义。
 
 2. **服务适配层 (`src/providers/`)**：
    - `cursor.ts`：本地 VS Code / Cursor SQLite 数据库探测与配额解析；
    - `codex.ts`：OpenAI 官方与 OneAPI/NewAPI 用量统计；
-   - `antigravity.ts`：Google Antigravity 配额获取与 Token 刷新；
+   - `antigravity.ts` / `antigravity-cli.ts`：调用官方 `agy` CLI 与只读解析 `agy-powertools` 本地缓存获取 Antigravity 配额；
    - `opencode-go.ts`：OpenCode 算力额度与重置计算。
 
 3. **前端视图与 HUD 层 (`src/client/`)**：

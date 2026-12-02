@@ -8,3 +8,6 @@
 
 ### Q3: 频繁刷新是否会触发上游风控？
 **A**: 插件内置了内存级智能防频控缓存，默认对同一 Provider 的频繁请求进行合并与缓冲，保证安全稳定。
+
+### Q4: v0.5.0 之后 Google Antigravity 提示未检测到或未登录 `agy` CLI 怎么办？
+**A**: 为遵守 Google Antigravity 服务条款 §6(a)，插件不再保存 Google OAuth 凭据或直连内部接口。请安装官方 `agy` CLI 并在终端执行 `agy` 完成登录；若暂未安装 CLI，可在 Antigravity 详细设置中将数据来源切换为「仅本地缓存 (`agy-powertools`)」。

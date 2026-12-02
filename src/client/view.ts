@@ -12,7 +12,7 @@ interface ProviderMeta {
   defaultBaseUrl?: string
   hasBaseUrl?: boolean
   isOauth?: boolean
-  oauthProvider?: 'antigravity' | 'codex'
+  oauthProvider?: 'codex'
   hasLocalDetect?: boolean
   localDetectLabel?: string
   hasGroupId?: boolean
@@ -41,10 +41,6 @@ const PROVIDER_METAS: Record<string, ProviderMeta> = {
     id: 'antigravity',
     name: 'Google Antigravity',
     category: 'official_cloud',
-    isOauth: true,
-    oauthProvider: 'antigravity',
-    hasLocalDetect: true,
-    localDetectLabel: '自动探测本地凭据 (gcloud/auth)',
   },
   codex: {
     id: 'codex',
@@ -193,6 +189,8 @@ function renderProvenanceBadge(card: AuthCardItem): string {
   const provenance = card.sourceProvenance
   if (!provenance) return ''
   const labels: Record<string, string> = {
+    'official-cli': 'CLI',
+    'local-cache': '本地缓存',
     'official-summary': '官方',
     'model-fallback': '模型',
     'local-state': '本地',
@@ -504,12 +502,11 @@ function getCredentialInfo(id: string, cfg: QuotaConfig): { isConfigured: boolea
       return { isConfigured: false, displayValue: '未配置' }
     }
     case 'antigravity': {
-      const email = cfg.antigravity?.oauth?.email
-      const authed = Boolean(cfg.antigravity?.oauth?.accessToken)
-      const auto = cfg.antigravity?.autoDetectLocal !== false && cfg.antigravity?.enabled !== false
-      if (authed) return { isConfigured: true, displayValue: email ? `Google (${email})` : '已授权' }
-      if (auto) return { isConfigured: true, displayValue: '本地凭据 (gcloud)' }
-      return { isConfigured: false, displayValue: '未配置' }
+      if (cfg.antigravity?.enabled === false) return { isConfigured: false, displayValue: '未启用' }
+      const source = cfg.antigravity?.source ?? 'auto'
+      if (source === 'cli') return { isConfigured: true, displayValue: '官方 agy CLI' }
+      if (source === 'cache') return { isConfigured: true, displayValue: '本地缓存 (agy-powertools)' }
+      return { isConfigured: true, displayValue: '自动 (CLI → 本地缓存)' }
     }
     case 'codex': {
       const authed = Boolean(cfg.codex?.oauth?.accessToken)
@@ -563,10 +560,13 @@ function getAvailableHudMetricsForTarget(target: DrawerTarget, cards: AuthCardIt
       for (const w of g.windows) {
         let label = `${g.title} · ${w.label}`
         if (card.provider === 'antigravity') {
-          if (w.id === 'gemini-weekly') label = 'Gemini 模型 · 周限额 (周用量)'
-          else if (w.id === 'gemini-5h') label = 'Gemini 模型 · 5小时限额'
-          else if (w.id === 'claude-weekly') label = 'Claude & GPT 模型 · 周限额 (周用量)'
-          else if (w.id === 'claude-5h') label = 'Claude & GPT 模型 · 5小时限额'
+          const wLower = w.id.toLowerCase()
+          if (wLower === 'gemini-weekly') label = 'Gemini 模型 · 周限额 (周用量)'
+          else if (wLower === 'gemini-5h') label = 'Gemini 模型 · 5小时限额'
+          else if (wLower === 'claude-weekly' || wLower === '3p-weekly') label = 'Claude & GPT 模型 · 周限额 (周用量)'
+          else if (wLower === 'claude-5h' || wLower === '3p-5h') label = 'Claude & GPT 模型 · 5小时限额'
+          else if (wLower.includes('argon') && wLower.includes('weekly')) label = 'Gemini 4 Argon · 周限额 (周用量)'
+          else if (wLower.includes('argon') && wLower.includes('5h')) label = 'Gemini 4 Argon · 5小时限额'
         } else if (card.provider === 'cursor') {
           if (w.id === 'cursor-auto') label = 'Fast Requests (核心高速请求)'
           else if (w.id === 'cursor-named') label = 'Other Models (其他通用模型)'
@@ -588,8 +588,8 @@ function getAvailableHudMetricsForTarget(target: DrawerTarget, cards: AuthCardIt
       return [
         { key: makeHudMetricKey('antigravity', 'Gemini Models', 'gemini-weekly'), label: 'Gemini 模型 · 周限额 (周用量)' },
         { key: makeHudMetricKey('antigravity', 'Gemini Models', 'gemini-5h'), label: 'Gemini 模型 · 5小时限额' },
-        { key: makeHudMetricKey('antigravity', 'Claude and GPT models', 'claude-weekly'), label: 'Claude & GPT 模型 · 周限额 (周用量)' },
-        { key: makeHudMetricKey('antigravity', 'Claude and GPT models', 'claude-5h'), label: 'Claude & GPT 模型 · 5小时限额' },
+        { key: makeHudMetricKey('antigravity', 'Claude and GPT models', '3p-weekly'), label: 'Claude & GPT 模型 · 周限额 (周用量)' },
+        { key: makeHudMetricKey('antigravity', 'Claude and GPT models', '3p-5h'), label: 'Claude & GPT 模型 · 5小时限额' },
       ]
     }
     if (prov === 'cursor') {
@@ -1897,20 +1897,23 @@ export function renderQuotaApp(
       if (provId === 'antigravity') {
         const lowerKey = key.toLowerCase()
         const isWeekly = lowerKey.includes('weekly')
-        const isGemini = lowerKey.includes('gemini')
-        const isClaude = lowerKey.includes('claude') || lowerKey.includes('gpt')
+        const isArgon = lowerKey.includes('argon')
+        const isGemini = !isArgon && lowerKey.includes('gemini')
+        const isClaude = lowerKey.includes('claude') || lowerKey.includes('gpt') || lowerKey.includes('3p')
         return selectedMetrics.some(sel => {
           if (typeof sel !== 'string' || !sel.startsWith('antigravity::')) return false
           if (sel.includes('__none__')) return false
           const l = decodeURIComponent(sel).toLowerCase()
           const selWeekly = l.includes('weekly') || l.includes('周')
           const sel5h = l.includes('5h') || l.includes('5-hour') || l.includes('five') || l.includes('5小时')
-          const selGemini = l.includes('gemini')
-          const selClaude = l.includes('claude') || l.includes('gpt')
+          const selArgon = l.includes('argon')
+          const selGemini = !selArgon && l.includes('gemini')
+          const selClaude = l.includes('claude') || l.includes('gpt') || l.includes('3p')
 
+          if (isArgon && selArgon && ((isWeekly && selWeekly) || (!isWeekly && sel5h))) return true
           if (isGemini && selGemini && ((isWeekly && selWeekly) || (!isWeekly && sel5h))) return true
           if (isClaude && selClaude && ((isWeekly && selWeekly) || (!isWeekly && sel5h))) return true
-          if ((isWeekly && selWeekly) || (!isWeekly && sel5h)) return true
+          if (!selArgon && !selGemini && !selClaude && ((isWeekly && selWeekly) || (!isWeekly && sel5h))) return true
           return false
         })
       }
@@ -1998,23 +2001,26 @@ export function renderQuotaApp(
         </div>
       `
     } else if (prov === 'antigravity') {
-      const isAuthed = Boolean(provConf.oauth?.accessToken)
-      const email = provConf.oauth?.email || ''
+      const agySource = provConf.source === 'cli' || provConf.source === 'cache' ? provConf.source : 'auto'
       customFieldsHtml = `
-        <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 0;">
-          <div>
-            <span style="font-size: 12.5px; font-weight: 600;">自动探测本地 gcloud/auth</span>
-          </div>
-          <label class="quota-switch">
-            <input type="checkbox" id="drawer-antigravity-auto" ${provConf.autoDetectLocal !== false ? 'checked' : ''} />
-            <span class="quota-switch-slider"></span>
-          </label>
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <label style="font-size: 12.5px; font-weight: 600;" for="drawer-antigravity-source">数据来源</label>
+          <select id="drawer-antigravity-source" class="quota-input">
+            <option value="auto" ${agySource === 'auto' ? 'selected' : ''}>自动 (官方 agy CLI 优先，失败回退本地缓存)</option>
+            <option value="cli" ${agySource === 'cli' ? 'selected' : ''}>仅官方 agy CLI (推荐)</option>
+            <option value="cache" ${agySource === 'cache' ? 'selected' : ''}>仅本地缓存 (agy-powertools)</option>
+          </select>
         </div>
-        <div style="display: flex; align-items: center; gap: 10px; margin-top: 4px;">
-          <button type="button" class="quota-btn secondary action btn-login-antigravity">${isAuthed ? '重新授权 Google' : 'Google 账号授权登录'}</button>
-          <span style="font-size: 12px; color: ${isAuthed ? 'var(--q-success)' : 'var(--dsw-alias-label-tertiary)'}; font-weight: 600;">
-            ${isAuthed ? `✓ 已连接 (${email || '已授权'})` : '未连接'}
-          </span>
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <label style="font-size: 12.5px; font-weight: 600;" for="drawer-antigravity-cli-path">官方 agy CLI 路径 (可选)</label>
+          <input type="text" id="drawer-antigravity-cli-path" class="quota-input" placeholder="留空自动探测 PATH / ~/.local/bin/agy" value="${esc(provConf.cliPath || '')}" />
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <label style="font-size: 12.5px; font-weight: 600;" for="drawer-antigravity-home-dir">隔离配置目录 HOME (多账号可选)</label>
+          <input type="text" id="drawer-antigravity-home-dir" class="quota-input" placeholder="留空使用默认系统登录态" value="${esc(provConf.homeDir || '')}" />
+        </div>
+        <div style="font-size: 12px; color: var(--dsw-alias-label-secondary); line-height: 1.55; padding: 8px 10px; border-radius: 6px; background: var(--dsw-alias-bg-layer-1, rgba(0,0,0,0.03));">
+          为遵守 Google Antigravity 服务条款 §6(a)，本插件不再直连内部接口或保存 Google OAuth 凭据。请先在终端安装官方 <code>agy</code> CLI 并运行 <code>agy</code> 完成登录；未安装 CLI 时可配合 IDE <code>agy-powertools</code> 本地缓存使用。
         </div>
       `
     } else if (prov === 'codex') {
@@ -2239,7 +2245,7 @@ export function renderQuotaApp(
             } else if (card.provider === 'cursor' && isErr) {
               actionBtn = '<button class="quota-btn action btn-login-cursor">连接 Cursor</button>'
             } else if (card.provider === 'antigravity' && isErr) {
-              actionBtn = '<button class="quota-btn action btn-login-antigravity">登录 Google</button>'
+              actionBtn = `<button type="button" class="quota-btn action btn-open-drawer" data-id="${esc(card.id)}" data-custom="false">配置数据源</button>`
             }
 
             let bodyHtml = ''
@@ -3006,7 +3012,14 @@ export function renderQuotaApp(
               const floatingHudProviders = (currentCfg.floatingHudProviders || []).filter(x => x !== id)
               const clearObj: Record<string, any> = { enabled: false }
               if (id === 'cursor') { clearObj.sessionToken = ''; clearObj.autoDetectLocal = false }
-              else if (id === 'antigravity' || id === 'codex') { clearObj.oauth = undefined; clearObj.autoDetectLocal = false }
+              else if (id === 'antigravity') {
+                clearObj.source = 'auto'
+                clearObj.cliPath = undefined
+                clearObj.homeDir = undefined
+                clearObj.oauth = undefined
+                clearObj.autoDetectLocal = undefined
+              }
+              else if (id === 'codex') { clearObj.oauth = undefined; clearObj.autoDetectLocal = false }
               else if (id === 'github_copilot') { clearObj.token = ''; clearObj.autoDetectLocal = false }
               else { clearObj.apiKey = ''; clearObj.baseUrl = '' }
 
@@ -3399,8 +3412,14 @@ export function renderQuotaApp(
           const autoDetect = (container.querySelector('#drawer-cursor-auto') as HTMLInputElement | null)?.checked ?? true
           provUpdate.autoDetectLocal = autoDetect
         } else if (prov === 'antigravity') {
-          const autoDetect = (container.querySelector('#drawer-antigravity-auto') as HTMLInputElement | null)?.checked ?? true
-          provUpdate.autoDetectLocal = autoDetect
+          const srcVal = (container.querySelector('#drawer-antigravity-source') as HTMLSelectElement | null)?.value
+          provUpdate.source = srcVal === 'cli' || srcVal === 'cache' ? srcVal : 'auto'
+          const cliPathVal = (container.querySelector('#drawer-antigravity-cli-path') as HTMLInputElement | null)?.value.trim() || ''
+          const homeDirVal = (container.querySelector('#drawer-antigravity-home-dir') as HTMLInputElement | null)?.value.trim() || ''
+          provUpdate.cliPath = cliPathVal || undefined
+          provUpdate.homeDir = homeDirVal || undefined
+          provUpdate.oauth = undefined
+          provUpdate.autoDetectLocal = undefined
         } else if (prov === 'codex') {
           const autoDetect = (container.querySelector('#drawer-codex-auto') as HTMLInputElement | null)?.checked ?? true
           provUpdate.autoDetectLocal = autoDetect
@@ -3495,7 +3514,14 @@ export function renderQuotaApp(
               const floatingHudProviders = (currentCfg.floatingHudProviders || []).filter(id => id !== prov)
               const clearObj: Record<string, any> = { enabled: false }
               if (prov === 'cursor') { clearObj.sessionToken = ''; clearObj.autoDetectLocal = false }
-              else if (prov === 'antigravity' || prov === 'codex') { clearObj.oauth = undefined; clearObj.autoDetectLocal = false }
+              else if (prov === 'antigravity') {
+                clearObj.source = 'auto'
+                clearObj.cliPath = undefined
+                clearObj.homeDir = undefined
+                clearObj.oauth = undefined
+                clearObj.autoDetectLocal = undefined
+              }
+              else if (prov === 'codex') { clearObj.oauth = undefined; clearObj.autoDetectLocal = false }
               else if (prov === 'github_copilot') { clearObj.token = ''; clearObj.autoDetectLocal = false }
               else { clearObj.apiKey = ''; clearObj.baseUrl = '' }
 
@@ -3529,9 +3555,23 @@ export function renderQuotaApp(
         }
         const keyInput = container.querySelector('#drawer-key-input') as HTMLInputElement | null
         const baseInput = container.querySelector('#drawer-base-input') as HTMLInputElement | null
-        const keyVal = keyInput?.value.trim() || ''
-        const baseVal = baseInput?.value.trim() || ''
-        const accConfig = keyVal ? { id: prov, provider: prov, apiKey: keyVal, sessionToken: keyVal, baseUrl: baseVal || undefined } : undefined
+        let accConfig: AccountConfigItem | undefined
+        if (prov === 'antigravity') {
+          const srcVal = (container.querySelector('#drawer-antigravity-source') as HTMLSelectElement | null)?.value
+          const cliPathVal = (container.querySelector('#drawer-antigravity-cli-path') as HTMLInputElement | null)?.value.trim() || undefined
+          const homeDirVal = (container.querySelector('#drawer-antigravity-home-dir') as HTMLInputElement | null)?.value.trim() || undefined
+          accConfig = {
+            id: prov,
+            provider: prov,
+            source: srcVal === 'cli' || srcVal === 'cache' ? srcVal : 'auto',
+            cliPath: cliPathVal,
+            homeDir: homeDirVal,
+          }
+        } else {
+          const keyVal = keyInput?.value.trim() || ''
+          const baseVal = baseInput?.value.trim() || ''
+          accConfig = keyVal ? { id: prov, provider: prov, apiKey: keyVal, sessionToken: keyVal, baseUrl: baseVal || undefined } : undefined
+        }
 
         const res = await controller.testConnection(prov, accConfig)
         if (fbEl) {
@@ -3577,16 +3617,6 @@ export function renderQuotaApp(
             fbEl.textContent = `✗ ${res.message || '连接失败'}`
             fbEl.title = `✗ ${res.message || '连接失败'}`
           }
-        }
-      })
-
-      container.querySelector('.btn-login-antigravity')?.addEventListener('click', async () => {
-        try {
-          const authUrl = await controller.startAntigravityLogin()
-          window.open(authUrl, '_blank')
-          setTimeout(() => controller.refresh(true), 4000)
-        } catch (err: any) {
-          showToast('启动 Google 登录失败: ' + err.message, 'error')
         }
       })
 

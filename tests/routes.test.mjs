@@ -162,3 +162,15 @@ test('rejects non-loopback Host (DNS rebinding shape)', async () => {
     assert.equal(response.statusCode, 403)
   })
 })
+
+test('returns 410 for deprecated antigravity OAuth start route', async () => {
+  await withServer(async ({ base }) => {
+    const response = await fetch(`${base}/api/dsh-quota/auth/antigravity/start`, {
+      headers: { 'X-DSH-Quota': '1' },
+    })
+    assert.equal(response.status, 410)
+    const body = await response.json()
+    assert.equal(body.ok, false)
+    assert.match(body.error, /agy CLI|6\(a\)/)
+  })
+})
