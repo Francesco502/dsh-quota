@@ -4,6 +4,7 @@ import { getAppStoragePaths } from '../core/paths.ts'
 import { fetchWithProxy } from '../core/fetch.ts'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { readCursorLocalAuth } from './cursor-auth.ts'
 
 interface CursorLogin {
   accessToken: string
@@ -41,13 +42,8 @@ export class CursorProvider implements IQuotaProvider {
   name = 'cursor'
   category = 'ide' as const
 
-  private databasePaths(): string[] {
-    const paths: string[] = []
-    for (const name of ['Cursor', 'cursor', 'Cursor - Insiders']) {
-      paths.push(...getAppStoragePaths(name, 'User/globalStorage/state.vscdb'))
-      paths.push(...getAppStoragePaths(name, 'User\\globalStorage\\state.vscdb'))
-    }
-    return [...new Set(paths)]
+  private appNames(): string[] {
+    return ['Cursor', 'cursor', 'Cursor - Insiders']
   }
 
   private findLocalLogin(): CursorLogin | null {
@@ -57,28 +53,36 @@ export class CursorProvider implements IQuotaProvider {
       DatabaseSync = requireFromHere('node:sqlite')?.DatabaseSync
     } catch {}
 
-    for (const path of this.databasePaths()) {
-      if (!existsSync(path)) continue
-      try {
-        if (!DatabaseSync) {
-          // If SQLite native binding isn't available, skip local sqlite read gracefully
-          break
+    for (const name of this.appNames()) {
+      const authPaths = getAppStoragePaths(name, 'auth.dpapi')
+      const localStatePaths = getAppStoragePaths(name, 'Local State')
+      const statePaths = [
+        ...getAppStoragePaths(name, 'User/globalStorage/state.vscdb'),
+        ...getAppStoragePaths(name, 'User\\globalStorage\\state.vscdb'),
+      ]
+
+      const localStatePath = localStatePaths.find(candidate => existsSync(candidate)) || localStatePaths[0] || ''
+      // Prefer the state database because it is updated with the active account.
+      // The DPAPI auth file is a migration/fallback store and can lag behind it.
+      if (DatabaseSync) {
+        for (const path of statePaths) {
+          if (!existsSync(path)) continue
+          try {
+            const db = new DatabaseSync(path, { readOnly: true })
+            const rows = db.prepare("SELECT key, value FROM ItemTable WHERE key LIKE 'cursorAuth/%'").all() as Array<{ key: string; value: string }>
+            db.close()
+            const auth = readCursorLocalAuth(authPaths, path, localStatePath, rows)
+            if (auth) return auth
+          } catch {}
         }
-        const db = new DatabaseSync(path, { readOnly: true })
-        const rows = db.prepare("SELECT key, value FROM ItemTable WHERE key LIKE 'cursorAuth/%'").all() as Array<{ key: string; value: string }>
-        db.close()
-        const values = Object.fromEntries(rows.map(row => [row.key, row.value]))
-        const accessToken = values['cursorAuth/accessToken']?.trim()
-        const userId = values['cursorAuth/stripeMembershipAuthId']?.trim()
-        if (accessToken && userId) {
-          return {
-            accessToken,
-            userId,
-            email: values['cursorAuth/cachedEmail'],
-            membershipType: values['cursorAuth/stripeMembershipType'],
-          }
-        }
-      } catch {}
+      }
+
+      // Cursor 3.x also keeps a Windows DPAPI-backed auth.dpapi migration store.
+      for (const authPath of authPaths) {
+        if (!existsSync(authPath)) continue
+        const auth = readCursorLocalAuth([authPath], '', localStatePath, [])
+        if (auth) return auth
+      }
     }
     return null
   }

@@ -8,7 +8,7 @@
  * without the slots service.
  *
  * @package dsh-quota
- * @version 0.5.1
+ * @version 0.6.0
  */
 import { QuotaClientApi } from './api.ts'
 import { QuotaController } from './controller.ts'

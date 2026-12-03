@@ -1,5 +1,5 @@
 import type { QuotaConfig, AuthCardItem, IQuotaProvider, AccountConfigItem, TestConnectionResult, QuotaAlarm, ModelRouteRecommendation, QuotaSparklinePoint, MetricWindow, QuotaBalanceInfo } from './types.ts'
-import { getRefreshIntervalSeconds, isQuantified, windowQuotaKind } from './types.ts'
+import { getProviderRefreshIntervalSeconds, isQuantified, windowQuotaKind } from './types.ts'
 import { CursorProvider } from '../providers/cursor.ts'
 import { CodexProvider } from '../providers/codex.ts'
 import { AntigravityProvider } from '../providers/antigravity.ts'
@@ -1025,7 +1025,12 @@ export class QuotaManager {
     const cached = this.cardCache.get(id)
 
     if (cached && !options.force) {
-      const intervalSec = getRefreshIntervalSeconds(this.config)
+      const intervalKey = Object.prototype.hasOwnProperty.call(this.config.providerRefreshIntervals || {}, id)
+        ? id
+        : providerName
+      const intervalSec = getProviderRefreshIntervalSeconds(this.config, intervalKey)
+      // A zero override keeps the last card indefinitely until a manual refresh.
+      if (intervalSec === 0) return { card: cached.card, fetched: false }
       const ttl = Math.max(5000, intervalSec * 1000)
       if (now - cached.fetchedAt < ttl) return { card: cached.card, fetched: false }
     }

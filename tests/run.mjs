@@ -13,6 +13,7 @@ import {
   fetchWithProxy,
   sanitizeProxyUrl,
   getRefreshIntervalSeconds,
+  getProviderRefreshIntervalSeconds,
   DeepSeekProvider,
   CursorProvider,
   CodexProvider,
@@ -62,6 +63,9 @@ assert.equal(getRefreshIntervalSeconds({ refreshIntervalSeconds: 10 }), 10)
 assert.equal(getRefreshIntervalSeconds({ refreshIntervalSeconds: 30 }), 30)
 assert.equal(getRefreshIntervalSeconds({ refreshIntervalSeconds: 60 }), 60)
 assert.equal(getRefreshIntervalSeconds({ refreshIntervalMinutes: 5 }), 300)
+assert.equal(getProviderRefreshIntervalSeconds({ refreshIntervalSeconds: 60 }, 'cursor'), 60)
+assert.equal(getProviderRefreshIntervalSeconds({ refreshIntervalSeconds: 60, providerRefreshIntervals: { cursor: 300 } }, 'cursor'), 300)
+assert.equal(getProviderRefreshIntervalSeconds({ refreshIntervalSeconds: 60, providerRefreshIntervals: { cursor: 0 } }, 'cursor'), 0)
 console.log('✓ polling interval calculation passed')
 
 // 4. Provider instantiation & Registration

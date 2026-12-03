@@ -1,9 +1,9 @@
 /**
  * Data structures for Quota tracking & Single Long Card UI
- * @version 0.5.1
+ * @version 0.6.0
  */
 
-export const PLUGIN_VERSION = '0.5.1'
+export const PLUGIN_VERSION = '0.6.0'
 
 export type ProviderCategory = 'ide' | 'domestic_llm' | 'official_cloud' | 'custom_api'
 export type ProxyMode = 'direct' | 'proxy-required' | 'proxy-preferred'
@@ -194,6 +194,8 @@ export interface QuotaConfig {
   floatingHudMetrics?: string[]
   refreshIntervalMinutes?: number
   refreshIntervalSeconds?: number
+  /** Per-service override in seconds. Use 0 to disable background refresh for that service. */
+  providerRefreshIntervals?: Record<string, number>
   alarmThresholdPercent?: number // Default 15 (%)
   enableNotification?: boolean   // Default true
   
@@ -258,6 +260,18 @@ export function getRefreshIntervalSeconds(config?: QuotaConfig): number {
     return Math.max(5, Math.round(config.refreshIntervalMinutes * 60))
   }
   return 60
+}
+
+/** Resolve one service's background refresh interval, falling back to the global value. */
+export function getProviderRefreshIntervalSeconds(config: QuotaConfig | undefined, providerOrId: string): number {
+  const overrides = config?.providerRefreshIntervals
+  if (overrides && Object.prototype.hasOwnProperty.call(overrides, providerOrId)) {
+    const override = overrides[providerOrId]
+    if (typeof override === 'number' && Number.isFinite(override)) {
+      return override <= 0 ? 0 : Math.max(5, Math.round(override))
+    }
+  }
+  return getRefreshIntervalSeconds(config)
 }
 
 export interface ProviderResult {

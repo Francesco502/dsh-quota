@@ -159,6 +159,8 @@ export interface QuotaConfig {
   floatingHudMetrics?: string[]
   refreshIntervalMinutes?: number
   refreshIntervalSeconds?: number
+  /** Per-service override in seconds. Use 0 to disable background refresh for that service. */
+  providerRefreshIntervals?: Record<string, number>
   alarmThresholdPercent?: number
   enableNotification?: boolean
   accounts?: AccountConfigItem[]
@@ -198,6 +200,18 @@ export function getRefreshIntervalSeconds(config?: QuotaConfig): number {
     return Math.max(5, Math.round(config.refreshIntervalMinutes * 60))
   }
   return 60
+}
+
+/** Resolve one service's background refresh interval, falling back to the global value. */
+export function getProviderRefreshIntervalSeconds(config: QuotaConfig | undefined, providerOrId: string): number {
+  const overrides = config?.providerRefreshIntervals
+  if (overrides && Object.prototype.hasOwnProperty.call(overrides, providerOrId)) {
+    const override = overrides[providerOrId]
+    if (typeof override === 'number' && Number.isFinite(override)) {
+      return override <= 0 ? 0 : Math.max(5, Math.round(override))
+    }
+  }
+  return getRefreshIntervalSeconds(config)
 }
 
 /** Header the host requires on every `/api/dsh-quota/*` request. */
