@@ -1,10 +1,10 @@
 # @francescoli/dsh-quota: DSH AI 额度与用量监控插件
 
-[![version](https://img.shields.io/badge/version-v0.5.2-blue.svg)](./package.json)
+[![version](https://img.shields.io/badge/version-v0.5.3-blue.svg)](./package.json)
 [![npm](https://img.shields.io/badge/npm-@francescoli/dsh--quota-CB3837.svg)](https://www.npmjs.com/package/@francescoli/dsh-quota)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](./LICENSE)
 
-> 当前版本：**v0.5.2**
+> 当前版本：**v0.5.3**
 
 专门为 **DeepSeek Harness (DSH)** 打造的全功能 AI 服务额度、余额与用量监控插件。集中监控并展示 **DeepSeek 官方平台**、**Cursor**、**Codex (ChatGPT)**、**Google Antigravity**、**GitHub Copilot**、**OpenAI Platform**、**Anthropic Claude**、**Kimi**、**智谱 GLM**、**MiniMax**、**阿里通义千问**、**火山方舟**、**OpenCode-Go** 及 **OneAPI / NewAPI** 兼容中转的实时剩余额度、用量、充值余额、消耗速率及重置周期。
 
@@ -39,7 +39,9 @@
 
 ---
 
-## 🆕 v0.5.2 / v0.5.1 / v0.5.0 更新要点
+## 🆕 v0.5.3 / v0.5.2 / v0.5.1 / v0.5.0 更新要点
+
+- **v0.5.3（额度刷新误报超时修复与交互反馈）**：将面板请求硬超时由 8 秒放宽到 60 秒，修复包含 Google Antigravity 官方 `agy` CLI 的「全部刷新」因真实取数超过 8 秒被前端误判为「额度接口请求超时（8 秒未响应）」的问题；同时覆盖多账号/多实例时的分批取数耗时。并为刷新、保存、测活与删除确认等操作补充进度提示与动画（「全部刷新」显示「刷新中…」并旋转、按钮处理中禁用），保存不再阻塞在约 10 秒的强制刷新上。Cursor 卡片改为读取 `usage-summary.billingCycleEnd`，年度订阅也能显示具体的额度重置时间与倒计时。
 
 - **v0.5.2（Cursor 登录修复与独立刷新计划）**：兼容新版 Cursor 的 DPAPI / Electron Safe Storage 本地登录令牌，并为每个服务提供独立刷新频率与关闭自动刷新选项。
 
@@ -92,7 +94,7 @@ dsh plugin --profile web add github:Francesco502/dsh-quota
 1. 安装并**启动一次** DeepSeek Harness Desktop，让它初始化 `$DSH_HOME/profiles/desktop`，然后**完全退出**应用；
 2. 用 **Desktop 自带的命令运行时**（不是 Homebrew / npm 安装的 `dsh`）执行：
    ```bash
-   dsh plugin --profile desktop add @francescoli/dsh-quota@0.5.2
+   dsh plugin --profile desktop add @francescoli/dsh-quota@0.5.3
    ```
 3. 重新打开 Desktop。
 
@@ -107,7 +109,7 @@ npm ci
 npm run typecheck    # tsc --noEmit（host 类型走 types/dsh-shims.d.ts）
 npm run build        # esbuild 产出 lib/index.js + lib/client.js（含 source map）
 npm test             # 类型检查 + legacy 套件 + node:test 全量用例
-npm run validate:release -- --tag v0.5.2
+npm run validate:release -- --tag v0.5.3
 ```
 
 ---

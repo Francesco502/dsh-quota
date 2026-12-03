@@ -329,7 +329,21 @@ export class QuotaController {
    * failure is always recorded so the header can show "last updated + failed".
    */
   async refresh(force = false, silent = false): Promise<void> {
-    if (this.inflight !== null) return this.inflight
+    if (this.inflight !== null) {
+      // A manual click must still show feedback even when it joins a background
+      // (silent) poll that is already on the wire; otherwise the button looks dead.
+      if (!silent) {
+        this.loading = true
+        this.emit()
+        try {
+          await this.inflight
+        } finally {
+          this.loading = false
+          this.emit()
+        }
+      }
+      return this.inflight
+    }
     let tracked: Promise<void>
     tracked = this.performRefresh(force, silent).finally(() => {
       if (this.inflight === tracked) this.inflight = null
@@ -426,8 +440,6 @@ export class QuotaController {
   async saveConfig(cfg: QuotaConfig): Promise<void> {
     const previousConfig = this.config
     this.config = cfg
-    this.loading = true
-    this.emit()
     try {
       const savedConfig = await this.api.saveConfig(cfg)
       if (savedConfig) {
@@ -438,13 +450,16 @@ export class QuotaController {
         } catch {}
       }
       this.startPolling()
-      await this.refresh(true)
+      // Refresh in the background: a forced sweep that includes Google Antigravity's
+      // agy CLI takes ~10s, and awaiting it here made EVERY save button look dead for
+      // ten seconds. Resolve as soon as the config is written; the panel updates when
+      // the silent sweep lands. Errors from the sweep surface through the normal banner.
+      void this.refresh(true, true)
     } catch (err: any) {
       this.config = previousConfig
       this.error = formatErrorForUi(err)
       throw err
     } finally {
-      this.loading = false
       this.emit()
     }
   }

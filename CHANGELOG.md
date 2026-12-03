@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-03
+
+### Fixed
+- 放宽面板请求的硬超时（8 秒 → 60 秒）。包含 Google Antigravity 官方 `agy` CLI（冷启动约 9–12 秒）的「全部刷新」此前会在 8 秒被前端判定为超时并提示「额度接口请求超时（8 秒未响应）」，而宿主稍后才取回数据；现可正常完成刷新。60 秒同时覆盖多账号/多实例时一轮里分批执行的多个 provider（`agy` 单次超时 30 秒），避免同一误报复现。
+- 为刷新、保存、测活与删除确认等操作补充可见反馈：「全部刷新」按钮在处理时显示「刷新中…」并带旋转动画，保存/确认按钮显示「保存中…/处理中…」的处理中状态；保存不再阻塞在约 10 秒的强制刷新上，操作结束立即给出结果提示与 toast。
+- Cursor 卡片补充额度重置时间：改用 `usage-summary.billingCycleEnd`（年度订阅的 stripe 响应不含 `currentPeriodEnd`），两个额度窗口都会显示具体重置日期与倒计时。
+
 ## [0.5.2] - 2026-12-03
 
 ### Fixed

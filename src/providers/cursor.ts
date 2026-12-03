@@ -38,6 +38,20 @@ function normalizeEpochMs(value: unknown): number | undefined {
   return parsed < 1e11 ? Math.round(parsed * 1000) : Math.round(parsed)
 }
 
+/**
+ * Reset timestamps arrive in two shapes: epoch seconds/milliseconds from the
+ * stripe endpoint, and ISO strings from `usage-summary` (`billingCycleEnd`).
+ */
+function parseResetTimestamp(value: unknown): number | undefined {
+  const numeric = normalizeEpochMs(value)
+  if (numeric !== undefined) return numeric
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Date.parse(value)
+    if (!Number.isNaN(parsed)) return parsed
+  }
+  return undefined
+}
+
 export class CursorProvider implements IQuotaProvider {
   name = 'cursor'
   category = 'ide' as const
@@ -212,8 +226,11 @@ export class CursorProvider implements IQuotaProvider {
       const autoUsed = parseFinite(plan.autoPercentUsed) ?? parseFinite(plan.totalPercentUsed)
       const apiUsed = parseFinite(plan.apiPercentUsed)
 
-      // `currentPeriodEnd` may already be milliseconds; normalize both units.
-      let resetTimestamp = normalizeEpochMs(stripe?.currentPeriodEnd)
+      // Annual subscriptions do not expose stripe.currentPeriodEnd at all; the
+      // usage-summary endpoint always carries the current billing cycle as an ISO
+      // string. Prefer that explicit cycle end, then fall back to stripe/month start.
+      let resetTimestamp = parseResetTimestamp(data?.billingCycleEnd)
+      if (resetTimestamp === undefined) resetTimestamp = parseResetTimestamp(stripe?.currentPeriodEnd)
       if (resetTimestamp === undefined && data?.startOfMonth) {
         const d = new Date()
         d.setMonth(d.getMonth() + 1, 1)
@@ -237,7 +254,7 @@ export class CursorProvider implements IQuotaProvider {
         return {
           id: windowId,
           label,
-          subtitle: `${formatQuotaResetText(resetMs, used, isWeekly)} · ${detail}`,
+          subtitle: `${formatQuotaResetText(resetMs, used, isWeekly, true)} · ${detail}`,
           usedPercent: used,
           remainingPercent: remaining,
           quotaKind: 'usage',
@@ -249,8 +266,8 @@ export class CursorProvider implements IQuotaProvider {
 
       const windows: MetricWindow[] = [
         buildWindow('cursor-auto', 'Fast Requests (Cursor 核心模型)', autoUsed, resetTimestamp, true, '包含 Composer / Grok'),
-        // No hardcoded dollar amount: the API window has no fixed $20 allowance.
-        buildWindow('cursor-named', 'Other Models (其他通用模型)', apiUsed, undefined, true, '其他通用模型'),
+        // Both windows share the same billing cycle, so both get the reset time.
+        buildWindow('cursor-named', 'Other Models (其他通用模型)', apiUsed, resetTimestamp, true, '其他通用模型'),
       ]
 
       // warn tracks the worst quantified window (auto OR api), not just auto.

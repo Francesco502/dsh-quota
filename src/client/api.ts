@@ -216,8 +216,19 @@ export function getProviderRefreshIntervalSeconds(config: QuotaConfig | undefine
 
 /** Header the host requires on every `/api/dsh-quota/*` request. */
 export const QUOTA_REQUEST_HEADER = 'X-DSH-Quota'
-/** Hard timeout for every client request so a half-open connection cannot hang the UI. */
-export const REQUEST_TIMEOUT_MS = 8000
+/**
+ * Hard timeout for every client request so a half-open connection cannot hang the UI.
+ *
+ * Provider-backed calls (status / single refresh / connection tests) may launch the
+ * official `agy` CLI for Google Antigravity: 9-12 s cold for one account, and a round
+ * that spans several accounts or instances runs providers in waves of five, so a slow
+ * round can approach a minute. The old 8 s cap aborted the request before the host
+ * answered and surfaced a bogus "8 秒未响应" error while the host kept fetching. 60 s
+ * covers those multi-account rounds while still bounding a truly dead request; the
+ * local config/history/save handlers answer immediately, so this ceiling never bites
+ * them in practice.
+ */
+export const REQUEST_TIMEOUT_MS = 60000
 
 export interface ResolveApiBaseInput {
   /** Injectable global for DOM-free tests. Defaults to `globalThis`. */

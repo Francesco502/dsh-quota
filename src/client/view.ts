@@ -400,6 +400,8 @@ function renderSparklineSvg(points?: QuotaSparklinePoint[]): string {
   return `<span class="spark-wrap quota-sparkline-wrap" role="img" aria-label="近 7 天相对用量柱状图" title="近 7 天相对用量（按窗口自身归一化）">${bars}</span>`
 }
 
+const REFRESH_ICON_SVG = '<svg class="q-refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10"/><path d="M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>'
+
 function showToast(message: string, type: 'success' | 'error' | 'info' = 'success'): void {
   if (typeof document === 'undefined') return
   let toastEl = document.getElementById('dsh-quota-toast')
@@ -417,11 +419,35 @@ function showToast(message: string, type: 'success' | 'error' | 'info' = 'succes
   }, 2600)
 }
 
+/**
+ * Put an action button into a visible busy state (disabled + inline spinner +
+ * optional label) for the duration of an async action, then restore it. Without
+ * this, a button whose handler awaits a save gives no sign it was pressed.
+ */
+function setButtonBusy(btn: HTMLButtonElement | null, busy: boolean, busyLabel?: string): void {
+  if (!btn) return
+  if (busy) {
+    if (btn.dataset.busy === '1') return
+    btn.dataset.busy = '1'
+    btn.dataset.prevHtml = btn.innerHTML
+    btn.disabled = true
+    btn.classList.add('is-busy')
+    const label = busyLabel ?? (btn.textContent || '').trim()
+    btn.innerHTML = `<span class="q-btn-spinner" aria-hidden="true"></span><span>${esc(label)}</span>`
+  } else {
+    if (btn.dataset.busy !== '1') return
+    btn.dataset.busy = ''
+    btn.disabled = false
+    btn.classList.remove('is-busy')
+    if (btn.dataset.prevHtml !== undefined) btn.innerHTML = btn.dataset.prevHtml
+  }
+}
+
 function showConfirmModal(opts: {
   title: string
   content: string
   confirmText?: string
-  onConfirm: () => void
+  onConfirm: () => void | Promise<void>
 }, onOpen?: (overlay: HTMLElement) => void): void {
   if (typeof document === 'undefined') return
   const overlay = document.createElement('div')
@@ -443,9 +469,18 @@ function showConfirmModal(opts: {
     if (e.target === overlay) close()
   })
   overlay.querySelector('.btn-modal-cancel')?.addEventListener('click', close)
-  overlay.querySelector('.btn-modal-confirm')?.addEventListener('click', () => {
-    close()
-    opts.onConfirm()
+  const confirmBtn = overlay.querySelector('.btn-modal-confirm') as HTMLButtonElement | null
+  confirmBtn?.addEventListener('click', async () => {
+    if (!confirmBtn || confirmBtn.disabled) return
+    setButtonBusy(confirmBtn, true, '处理中…')
+    try {
+      await opts.onConfirm()
+    } catch {
+      // onConfirm handlers already show their own failure toast.
+    } finally {
+      setButtonBusy(confirmBtn, false)
+      close()
+    }
   })
 }
 
@@ -910,6 +945,28 @@ export function renderQuotaApp(
     .btn-card-refresh.spinning svg {
       animation: spin 0.75s linear infinite;
     }
+    /* Symmetric SVG so the rotation pivot sits on the visual centre of the glyph
+       (the old text "↻" spun around an asymmetric font bounding box). */
+    .q-refresh-icon {
+      display: block;
+      flex: none;
+      transform-origin: center;
+    }
+    .btn-card-refresh.spinning .q-refresh-icon,
+    .btn-row-test.spinning svg,
+    #btn-refresh.spinning .q-refresh-icon {
+      animation: spin 0.75s linear infinite;
+    }
+    .q-btn-spinner {
+      width: 12px;
+      height: 12px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      display: inline-block;
+      animation: spin 0.7s linear infinite;
+    }
+    .quota-btn.is-busy { opacity: 0.9; cursor: progress; }
     @keyframes spin {
       from { transform: rotate(0deg); }
       to { transform: rotate(360deg); }
@@ -2430,7 +2487,7 @@ export function renderQuotaApp(
                   <div class="auth-card-meta">
                     ${rateBadge}
                     ${card.account ? `<span class="auth-host" title="${esc(card.account)}">${esc(card.account)}</span>` : ''}
-                    <button class="btn-card-refresh ${isRefreshing ? 'spinning' : ''}" data-refresh-id="${card.id}" aria-label="刷新 ${esc(card.name)}" title="刷新此服务">↻</button>
+                    <button class="btn-card-refresh ${isRefreshing ? 'spinning' : ''}" data-refresh-id="${card.id}" aria-label="刷新 ${esc(card.name)}" title="刷新此服务">${REFRESH_ICON_SVG}</button>
                     ${actionBtn}
                   </div>
                 </div>
@@ -2589,8 +2646,8 @@ export function renderQuotaApp(
             </div>
             <div style="display: flex; gap: 8px; align-items: center;">
               <button type="button" class="quota-btn action btn-add-service">+ 添加服务</button>
-              <button type="button" class="quota-btn secondary action btn-test-all">
-                ${state.testingAll ? '测活中...' : '一键全部测活'}
+              <button type="button" class="quota-btn secondary action btn-test-all" ${state.testingAll ? 'disabled' : ''}>
+                ${state.testingAll ? '<span class="q-btn-spinner" aria-hidden="true"></span><span>测活中…</span>' : '一键全部测活'}
               </button>
             </div>
           </div>
@@ -2834,8 +2891,8 @@ export function renderQuotaApp(
               <button id="tab-overview" role="tab" aria-selected="${state.activeTab === 'overview'}" class="quota-tab-btn ${state.activeTab === 'overview' ? 'active' : ''}">监控看板</button>
               <button id="tab-settings" role="tab" aria-selected="${state.activeTab === 'settings'}" class="quota-tab-btn ${state.activeTab === 'settings' ? 'active' : ''}">设置</button>
             </div>
-            <button id="btn-refresh" class="quota-btn secondary" aria-label="全部刷新" title="全部刷新">
-              <span aria-hidden="true">↻</span><span class="btn-label">全部刷新</span>
+            <button id="btn-refresh" class="quota-btn secondary ${state.loading ? 'spinning' : ''}" aria-label="${state.loading ? '刷新中' : '全部刷新'}" title="全部刷新" aria-busy="${state.loading}" ${state.loading ? 'disabled' : ''}>
+              ${REFRESH_ICON_SVG}<span class="btn-label">${state.loading ? '刷新中…' : '全部刷新'}</span>
             </button>
           </div>
         </div>
@@ -2853,8 +2910,18 @@ export function renderQuotaApp(
     // Navigation events
     container.querySelector('#tab-overview')?.addEventListener('click', () => controller.setTab('overview'))
     container.querySelector('#tab-settings')?.addEventListener('click', () => controller.setTab('settings'))
-    container.querySelector('#btn-refresh')?.addEventListener('click', () => controller.refresh(true))
-    container.querySelector('.btn-retry-refresh')?.addEventListener('click', () => void controller.refresh(true))
+    const announceRefresh = (): void => {
+      const err = controller.getSnapshot().error
+      showToast(err ? `刷新失败：${err}` : '刷新完成', err ? 'error' : 'success')
+    }
+    container.querySelector('#btn-refresh')?.addEventListener('click', async () => {
+      await controller.refresh(true)
+      announceRefresh()
+    })
+    container.querySelector('.btn-retry-refresh')?.addEventListener('click', async () => {
+      await controller.refresh(true)
+      announceRefresh()
+    })
     container.querySelector('.btn-goto-settings')?.addEventListener('click', () => controller.setTab('settings'))
 
     // Overview: Category chips & Accordions
@@ -2871,17 +2938,21 @@ export function renderQuotaApp(
       })
     })
     container.querySelectorAll('.btn-card-refresh').forEach(btn => {
-      btn.addEventListener('click', (e) => {
+      btn.addEventListener('click', async (e) => {
         e.stopPropagation()
         const id = btn.getAttribute('data-refresh-id')
-        if (id) void controller.refreshSingle(id)
+        if (!id) return
+        await controller.refreshSingle(id)
+        announceRefresh()
       })
     })
     container.querySelectorAll('.btn-card-retry').forEach(btn => {
-      btn.addEventListener('click', (e) => {
+      btn.addEventListener('click', async (e) => {
         e.stopPropagation()
         const id = btn.getAttribute('data-retry-id')
-        if (id) void controller.refreshSingle(id)
+        if (!id) return
+        await controller.refreshSingle(id)
+        announceRefresh()
       })
     })
     container.querySelectorAll('[data-group-toggle]').forEach(el => {
@@ -3274,15 +3345,11 @@ export function renderQuotaApp(
 
     // Test All connections
     container.querySelector('.btn-test-all')?.addEventListener('click', async () => {
-      const btn = container.querySelector('.btn-test-all') as HTMLButtonElement | null
-      if (btn) btn.textContent = '测活中...'
       try {
         await controller.testAllConnections()
         showToast('一键全部测活完成！', 'info')
       } catch (err: any) {
         showToast('测活失败: ' + err.message, 'error')
-      } finally {
-        if (btn) btn.textContent = '一键全部测活'
       }
     })
 
@@ -3303,6 +3370,8 @@ export function renderQuotaApp(
       const proxyInput = container.querySelector('#pref-proxy-input') as HTMLInputElement | null
 
       const currentCfg = controller.getSnapshot().config || {}
+      const submitBtn = prefForm?.querySelector('button[type="submit"]') as HTMLButtonElement | null
+      setButtonBusy(submitBtn, true, '保存中…')
       try {
         await controller.saveConfig({
           ...currentCfg,
@@ -3315,6 +3384,8 @@ export function renderQuotaApp(
         showToast('偏好设置已保存！', 'success')
       } catch (err: any) {
         showToast(`保存失败: ${err.message}`, 'error')
+      } finally {
+        setButtonBusy(submitBtn, false)
       }
     })
 
@@ -3459,6 +3530,8 @@ export function renderQuotaApp(
           const providerOrder = Array.isArray(currentCfg.providerOrder) ? [...currentCfg.providerOrder] : [...Object.keys(PROVIDER_METAS)]
           if (!providerOrder.includes(targetId)) providerOrder.push(targetId)
 
+          const drawerSaveBtn = container.querySelector('.btn-drawer-save') as HTMLButtonElement | null
+          setButtonBusy(drawerSaveBtn, true, '保存中…')
           try {
             await controller.saveConfig({
               ...currentCfg,
@@ -3477,6 +3550,8 @@ export function renderQuotaApp(
             closeDrawer()
           } catch (err: any) {
             showToast(`保存失败: ${err.message}`, 'error')
+          } finally {
+            setButtonBusy(drawerSaveBtn, false)
           }
           return
         }
@@ -3545,6 +3620,8 @@ export function renderQuotaApp(
               })()
             : (currentCfg as any)[prov]
 
+        const drawerSaveBtn = container.querySelector('.btn-drawer-save') as HTMLButtonElement | null
+        setButtonBusy(drawerSaveBtn, true, '保存中…')
         try {
           await controller.saveConfig({
             ...currentCfg,
@@ -3563,6 +3640,8 @@ export function renderQuotaApp(
           closeDrawer()
         } catch (err: any) {
           showToast(`保存失败: ${err.message}`, 'error')
+        } finally {
+          setButtonBusy(drawerSaveBtn, false)
         }
       })
 
