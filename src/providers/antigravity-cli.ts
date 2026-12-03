@@ -80,6 +80,11 @@ const FORWARD_SYSTEM_KEYS = [
   'XDG_DATA_HOME',
 ] as const
 
+const DEFAULT_SYSTEM_KEYRING_KEYS = [
+  'DBUS_SESSION_BUS_ADDRESS',
+  'XDG_RUNTIME_DIR',
+] as const
+
 const AMBIENT_PROXY_KEYS = [
   'HTTP_PROXY',
   'HTTPS_PROXY',
@@ -180,13 +185,29 @@ export function stripGlogLines(text: string): string {
     .join('\n')
 }
 
+export function expandHomePath(
+  rawPath: string | undefined,
+  home: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (typeof rawPath !== 'string') return undefined
+  const trimmed = rawPath.trim()
+  if (trimmed.length === 0) return undefined
+  if (trimmed === '~') return home
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    const pathApi = platform === 'win32' ? win32 : posix
+    return pathApi.join(home, trimmed.slice(2))
+  }
+  return trimmed
+}
+
 export function agyCliCandidates(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
   explicitPath?: string,
   platform: NodeJS.Platform = process.platform,
 ): string[] {
-  const override = explicitPath?.trim() || env.AGY_CLI_BIN?.trim()
+  const override = expandHomePath(explicitPath, home, platform) || expandHomePath(env.AGY_CLI_BIN, home, platform)
   if (override) return [override]
 
   const pathApi = platform === 'win32' ? win32 : posix
@@ -282,7 +303,19 @@ export function buildAgyCliEnv(options: {
     env.SystemRoot = 'C:\\Windows'
   }
 
-  const trimmedHome = options.homeDir?.trim()
+  const baseHome =
+    (platform === 'win32'
+      ? parentEnv.USERPROFILE || parentEnv.HOME
+      : parentEnv.HOME || parentEnv.USERPROFILE) || homedir()
+  const trimmedHome = expandHomePath(options.homeDir, baseHome, platform)
+  if (!trimmedHome) {
+    for (const key of DEFAULT_SYSTEM_KEYRING_KEYS) {
+      const value = parentEnv[key]
+      if (typeof value === 'string' && value !== '') {
+        env[key] = value
+      }
+    }
+  }
   if (trimmedHome) {
     const geminiDir = pathApi.join(trimmedHome, '.gemini')
     env.HOME = trimmedHome
@@ -754,7 +787,7 @@ export async function runAgyUsageCli(options: RunAgyUsageOptions): Promise<AgyUs
 }
 
 export function defaultAgyCachePath(homeDir?: string): string {
-  const baseHome = homeDir?.trim() || homedir()
+  const baseHome = expandHomePath(homeDir) || homedir()
   return join(baseHome, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools', 'quota-samples.json')
 }
 
@@ -992,7 +1025,7 @@ export function readAgyPowertoolsCache(options?: {
   emailHint?: string
   now?: number
 }): AgyCacheResult | null {
-  const cachePath = options?.cachePath?.trim() || defaultAgyCachePath(options?.homeDir)
+  const cachePath = expandHomePath(options?.cachePath) || defaultAgyCachePath(options?.homeDir)
   if (!existsSync(cachePath)) return null
   try {
     const rawText = readFileSync(cachePath, 'utf8')

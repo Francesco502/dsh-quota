@@ -1,10 +1,10 @@
 # @francescoli/dsh-quota: DSH AI 额度与用量监控插件
 
-[![version](https://img.shields.io/badge/version-v0.5.0-blue.svg)](./package.json)
+[![version](https://img.shields.io/badge/version-v0.5.1-blue.svg)](./package.json)
 [![npm](https://img.shields.io/badge/npm-@francescoli/dsh--quota-CB3837.svg)](https://www.npmjs.com/package/@francescoli/dsh-quota)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](./LICENSE)
 
-> 当前版本：**v0.5.0**
+> 当前版本：**v0.5.1**
 
 专门为 **DeepSeek Harness (DSH)** 打造的全功能 AI 服务额度、余额与用量监控插件。集中监控并展示 **DeepSeek 官方平台**、**Cursor**、**Codex (ChatGPT)**、**Google Antigravity**、**GitHub Copilot**、**OpenAI Platform**、**Anthropic Claude**、**Kimi**、**智谱 GLM**、**MiniMax**、**阿里通义千问**、**火山方舟**、**OpenCode-Go** 及 **OneAPI / NewAPI** 兼容中转的实时剩余额度、用量、充值余额、消耗速率及重置周期。
 
@@ -39,9 +39,13 @@
 
 ---
 
-## 🆕 v0.5.0 更新要点（Breaking Change）
+## 🆕 v0.5.1 / v0.5.0 更新要点
 
-- **Google Antigravity 全面合规迁移（遵守 [Terms of Service §6(a)](https://antigravity.google/terms/)）**：
+- **v0.5.1（配置升级、路径与保存健壮性修复）**：
+  - 支持启动自动清理及保存时同步清除 `quota-config.json` 与 `quota-secrets.json` 中的旧版 `antigravity.oauth` / `autoDetectLocal`；
+  - 严格区分「清空路径（删除）」与「未修改路径（保留）」，支持 `cliPath` / `homeDir` / `cachePath` 前导 `~` 展开与 `AGY_CLI_BIN` 报错提示；
+  - 同步修复 `httpProxy` 清空与带账密代理保活、`baseUrl` / `groupId` / `codex.oauth` 清空以及保存后客户端状态同步与错误提示。
+- **v0.5.0 — Google Antigravity 全面合规迁移（Breaking Change，遵守 [Terms of Service §6(a)](https://antigravity.google/terms/)）**：
   - 彻底移除内置 Google OAuth 网页授权、Token 刷新与伪造 Hub User-Agent 直连 `cloudcode-pa.googleapis.com` 内部接口；
   - 改由官方未修改的 `agy --output-format json --print /usage` CLI 读取额度，并支持零凭据读取 `~/.gemini/antigravity/plugin_data/agy-powertools/quota-samples.json` 本地缓存作为兜底；
   - 新增 `antigravity.source`（`auto` | `cli` | `cache`）、`cliPath` 与多账号隔离 `homeDir` 设置项，卡片与 HUD 全面兼容 `3p-weekly` / `3p-5h` / `gemini-argon-wtu-weekly` 桶 ID。
@@ -86,7 +90,7 @@ dsh plugin --profile web add github:Francesco502/dsh-quota
 1. 安装并**启动一次** DeepSeek Harness Desktop，让它初始化 `$DSH_HOME/profiles/desktop`，然后**完全退出**应用；
 2. 用 **Desktop 自带的命令运行时**（不是 Homebrew / npm 安装的 `dsh`）执行：
    ```bash
-   dsh plugin --profile desktop add @francescoli/dsh-quota@0.5.0
+   dsh plugin --profile desktop add @francescoli/dsh-quota@0.5.1
    ```
 3. 重新打开 Desktop。
 
@@ -101,7 +105,7 @@ npm ci
 npm run typecheck    # tsc --noEmit（host 类型走 types/dsh-shims.d.ts）
 npm run build        # esbuild 产出 lib/index.js + lib/client.js（含 source map）
 npm test             # 类型检查 + legacy 套件 + node:test 全量用例
-npm run validate:release -- --tag v0.5.0
+npm run validate:release -- --tag v0.5.1
 ```
 
 ---

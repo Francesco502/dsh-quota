@@ -370,13 +370,27 @@ export class QuotaClientApi {
     return res.json()
   }
 
-  async saveConfig(cfg: QuotaConfig): Promise<void> {
+  async saveConfig(cfg: QuotaConfig): Promise<QuotaConfig | undefined> {
     const res = await quotaFetch('api/dsh-quota/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(cfg),
     })
-    if (!res.ok) throw new Error(`保存配置失败 (${res.status})`)
+    if (!res.ok) {
+      let detail = ''
+      try {
+        const body = await res.json()
+        if (typeof body?.error === 'string' && body.error.trim()) detail = `: ${body.error.trim()}`
+      } catch {}
+      throw new Error(`保存配置失败 (${res.status})${detail}`)
+    }
+    try {
+      const data = await res.json()
+      if (data && typeof data === 'object' && data.config && typeof data.config === 'object') {
+        return data.config as QuotaConfig
+      }
+    } catch {}
+    return undefined
   }
 
   async startCodexLogin(): Promise<string> {

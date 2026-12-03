@@ -486,6 +486,295 @@ test('changing baseUrl/provider drops the masked secret instead of replaying it'
   )
 })
 
+test('antigravity upgrade: saving strips deprecated oauth and autoDetectLocal across config and secrets', () => {
+  const home = makeHome()
+  const configPath = join(home, 'quota-config.json')
+  const secretsPath = join(home, 'quota-secrets.json')
+
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      deepseek: { enabled: true },
+      antigravity: {
+        enabled: true,
+        autoDetectLocal: true,
+        oauth: { email: 'legacy@example.com', expiresAt: 12345 },
+      },
+      accounts: [
+        {
+          id: 'ag-legacy',
+          provider: 'antigravity',
+          enabled: true,
+          autoDetectLocal: true,
+          oauth: { email: 'acc@example.com', expiresAt: 67890 },
+        },
+        {
+          id: 'codex-keep',
+          provider: 'codex',
+          enabled: true,
+          autoDetectLocal: true,
+          oauth: { expiresAt: 99999 },
+        },
+      ],
+    }),
+  )
+  writeFileSync(
+    secretsPath,
+    JSON.stringify({
+      version: 1,
+      secrets: {
+        providers: {
+          deepseek: { apiKey: 'sk-keep' },
+          antigravity: { oauth: { accessToken: 'ya29.legacy', refreshToken: '1//legacy' } },
+        },
+        accounts: {
+          'ag-legacy': { oauth: { accessToken: 'ya29.acc', refreshToken: '1//acc' } },
+          'codex-keep': { oauth: { accessToken: 'codex.tok', accountId: 'acct_keep' } },
+        },
+        custom: {},
+      },
+    }),
+  )
+
+  const manager = new QuotaManager()
+  const safeBefore = manager.getSafeConfig()
+  assert.equal('oauth' in (safeBefore.antigravity || {}), false, 'getSafeConfig must omit antigravity.oauth')
+  assert.equal('autoDetectLocal' in (safeBefore.antigravity || {}), false, 'getSafeConfig must omit antigravity.autoDetectLocal')
+  const safeAgAcc = safeBefore.accounts.find((a) => a.id === 'ag-legacy')
+  assert.equal('oauth' in safeAgAcc, false, 'getSafeConfig must omit antigravity account oauth')
+  assert.equal('autoDetectLocal' in safeAgAcc, false, 'getSafeConfig must omit antigravity account autoDetectLocal')
+
+  // Zero-touch boot migration: instantiating QuotaManager already removes legacy Antigravity oauth/autoDetectLocal on disk.
+  const checkClean = (mgr) => {
+    const cfg = mgr.getConfig()
+    assert.equal('oauth' in (cfg.antigravity || {}), false)
+    assert.equal('autoDetectLocal' in (cfg.antigravity || {}), false)
+    const agAcc = cfg.accounts.find((a) => a.id === 'ag-legacy')
+    assert.equal('oauth' in agAcc, false)
+    assert.equal('autoDetectLocal' in agAcc, false)
+    assert.equal(cfg.deepseek?.apiKey, 'sk-keep')
+    assert.equal(cfg.accounts.find((a) => a.id === 'codex-keep')?.oauth?.accessToken, 'codex.tok')
+  }
+
+  checkClean(manager)
+  const diskConfigBoot = JSON.parse(readFileSync(configPath, 'utf8'))
+  const diskSecretsBoot = JSON.parse(readFileSync(secretsPath, 'utf8'))
+  assert.equal('oauth' in (diskConfigBoot.antigravity || {}), false, 'boot migration must strip antigravity.oauth from disk config')
+  assert.equal('autoDetectLocal' in (diskConfigBoot.antigravity || {}), false, 'boot migration must strip autoDetectLocal from disk config')
+  assert.equal(diskSecretsBoot.secrets.providers.antigravity, undefined, 'boot migration must strip antigravity secrets')
+  assert.equal(diskSecretsBoot.secrets.accounts['ag-legacy'], undefined, 'boot migration must strip antigravity account secrets')
+  assert.equal(diskSecretsBoot.secrets.providers.deepseek?.apiKey, 'sk-keep')
+  assert.equal(diskSecretsBoot.secrets.accounts['codex-keep']?.oauth?.accessToken, 'codex.tok')
+
+  // Simulate HTTP JSON drawer save (undefined fields already dropped by JSON.stringify).
+  manager.saveConfig(
+    JSON.parse(
+      JSON.stringify({
+        antigravity: { enabled: true, source: 'auto', cliPath: '', homeDir: '' },
+      }),
+    ),
+  )
+
+  checkClean(manager)
+  const diskConfig = JSON.parse(readFileSync(configPath, 'utf8'))
+  const diskSecrets = JSON.parse(readFileSync(secretsPath, 'utf8'))
+  assert.equal('oauth' in (diskConfig.antigravity || {}), false)
+  assert.equal('autoDetectLocal' in (diskConfig.antigravity || {}), false)
+  assert.equal(diskSecrets.secrets.providers.antigravity, undefined)
+  assert.equal(diskSecrets.secrets.accounts['ag-legacy'], undefined)
+  assert.equal(diskSecrets.secrets.providers.deepseek?.apiKey, 'sk-keep')
+  assert.equal(diskSecrets.secrets.accounts['codex-keep']?.oauth?.accessToken, 'codex.tok')
+
+  checkClean(new QuotaManager())
+
+  // Importing legacy config or saving an unrelated field also strips deprecated Antigravity fields.
+  manager.saveConfig({
+    antigravity: {
+      enabled: true,
+      source: 'cli',
+      autoDetectLocal: true,
+      oauth: { accessToken: 'ya29.imported', email: 'imp@example.com' },
+    },
+  })
+  assert.equal('oauth' in (manager.getConfig().antigravity || {}), false)
+  assert.equal('autoDetectLocal' in (manager.getConfig().antigravity || {}), false)
+  manager.saveConfig({ refreshIntervalSeconds: 90 })
+  assert.equal('oauth' in (manager.getConfig().antigravity || {}), false)
+  assert.equal('autoDetectLocal' in (manager.getConfig().antigravity || {}), false)
+
+  // Orphaned secrets.providers.antigravity (even without antigravity key in quota-config.json) is cleaned on boot.
+  const orphanHome = makeHome()
+  writeFileSync(join(orphanHome, 'quota-config.json'), JSON.stringify({ deepseek: { enabled: true } }))
+  writeFileSync(
+    join(orphanHome, 'quota-secrets.json'),
+    JSON.stringify({
+      version: 1,
+      secrets: {
+        providers: {
+          deepseek: { apiKey: 'sk-orphan-keep' },
+          antigravity: { oauth: { accessToken: 'ya29.orphan', refreshToken: '1//orphan' } },
+        },
+        accounts: {},
+        custom: {},
+      },
+    }),
+  )
+  const orphanMgr = new QuotaManager()
+  const orphanSecrets = JSON.parse(readFileSync(join(orphanHome, 'quota-secrets.json'), 'utf8'))
+  assert.equal(orphanSecrets.secrets.providers.antigravity, undefined)
+  assert.equal(orphanMgr.getConfig().deepseek?.apiKey, 'sk-orphan-keep')
+})
+
+test('antigravity save distinguishes cleared vs unmodified cliPath, homeDir, and cachePath', () => {
+  const home = makeHome()
+  const manager = new QuotaManager()
+
+  manager.saveConfig({
+    antigravity: {
+      enabled: true,
+      source: 'auto',
+      cliPath: ' /opt/bin/agy ',
+      homeDir: ' /tmp/ag-home ',
+      cachePath: ' /tmp/samples.json ',
+    },
+    accounts: [
+      {
+        id: 'ag-acc',
+        provider: 'antigravity',
+        enabled: true,
+        source: 'cli',
+        cliPath: ' /opt/acc/agy ',
+        homeDir: ' /tmp/acc-home ',
+      },
+    ],
+  })
+
+  assert.equal(manager.getConfig().antigravity?.cliPath, '/opt/bin/agy')
+  assert.equal(manager.getConfig().antigravity?.homeDir, '/tmp/ag-home')
+  assert.equal(manager.getConfig().antigravity?.cachePath, '/tmp/samples.json')
+  assert.equal(manager.getConfig().accounts[0].cliPath, '/opt/acc/agy')
+  assert.equal(manager.getConfig().accounts[0].homeDir, '/tmp/acc-home')
+
+  // Partial update omitting paths preserves existing paths.
+  manager.saveConfig(JSON.parse(JSON.stringify({ antigravity: { source: 'cache' } })))
+  assert.equal(manager.getConfig().antigravity?.source, 'cache')
+  assert.equal(manager.getConfig().antigravity?.cliPath, '/opt/bin/agy')
+  assert.equal(manager.getConfig().antigravity?.homeDir, '/tmp/ag-home')
+  assert.equal(manager.getConfig().antigravity?.cachePath, '/tmp/samples.json')
+
+  // Unrelated preference update preserves existing paths and account paths.
+  manager.saveConfig({ refreshIntervalSeconds: 45 })
+  assert.equal(manager.getConfig().antigravity?.cliPath, '/opt/bin/agy')
+  assert.equal(manager.getConfig().accounts[0].cliPath, '/opt/acc/agy')
+  assert.equal(manager.getConfig().accounts[0].homeDir, '/tmp/acc-home')
+
+  // Explicit empty string clears only cliPath.
+  manager.saveConfig(JSON.parse(JSON.stringify({ antigravity: { cliPath: '' } })))
+  assert.equal('cliPath' in (manager.getConfig().antigravity || {}), false)
+  assert.equal(manager.getConfig().antigravity?.homeDir, '/tmp/ag-home')
+  assert.equal(manager.getConfig().antigravity?.cachePath, '/tmp/samples.json')
+
+  // Explicit whitespace clears homeDir while keeping cachePath.
+  manager.saveConfig(JSON.parse(JSON.stringify({ antigravity: { homeDir: '   ' } })))
+  assert.equal('homeDir' in (manager.getConfig().antigravity || {}), false)
+  assert.equal(manager.getConfig().antigravity?.cachePath, '/tmp/samples.json')
+
+  // Explicit null clears cachePath.
+  manager.saveConfig(JSON.parse(JSON.stringify({ antigravity: { cachePath: null } })))
+  assert.equal('cachePath' in (manager.getConfig().antigravity || {}), false)
+
+  // Direct JS own-property undefined clears cliPath.
+  manager.saveConfig({ antigravity: { cliPath: '/opt/bin/agy2' } })
+  assert.equal(manager.getConfig().antigravity?.cliPath, '/opt/bin/agy2')
+  manager.saveConfig({ antigravity: { cliPath: undefined } })
+  assert.equal('cliPath' in (manager.getConfig().antigravity || {}), false)
+
+  // Account entries follow the same omit-preserves vs explicit-clear semantics.
+  manager.saveConfig(JSON.parse(JSON.stringify({ accounts: [{ id: 'ag-acc', provider: 'antigravity', source: 'auto' }] })))
+  assert.equal(manager.getConfig().accounts[0].cliPath, '/opt/acc/agy')
+  assert.equal(manager.getConfig().accounts[0].homeDir, '/tmp/acc-home')
+
+  manager.saveConfig(JSON.parse(JSON.stringify({ accounts: [{ id: 'ag-acc', provider: 'antigravity', cliPath: '', homeDir: null }] })))
+  assert.equal('cliPath' in manager.getConfig().accounts[0], false)
+  assert.equal('homeDir' in manager.getConfig().accounts[0], false)
+
+  const reloaded = new QuotaManager()
+  assert.equal('cliPath' in (reloaded.getConfig().antigravity || {}), false)
+  assert.equal('homeDir' in (reloaded.getConfig().antigravity || {}), false)
+  assert.equal('cachePath' in (reloaded.getConfig().antigravity || {}), false)
+  const diskConfig = JSON.parse(readFileSync(join(home, 'quota-config.json'), 'utf8'))
+  assert.equal('cliPath' in (diskConfig.antigravity || {}), false)
+})
+
+test('httpProxy round-trip preserves credentials on masked save, rejects host swap, and clears on empty', () => {
+  const home = makeHome()
+  const manager = new QuotaManager()
+
+  manager.saveConfig({ httpProxy: 'http://alice:supersecret@127.0.0.1:7890' })
+  const safe = manager.getSafeConfig()
+  assert.equal(safe.httpProxy, 'http://***:***@127.0.0.1:7890/')
+
+  // Saving the safe config (e.g. toggling a switch or saving preferences without touching proxy) preserves real credentials.
+  manager.saveConfig(JSON.parse(JSON.stringify(safe)))
+  assert.equal(manager.getConfig().httpProxy, 'http://alice:supersecret@127.0.0.1:7890')
+
+  // Security: changing host/port with a masked placeholder must NOT replay old credentials.
+  manager.saveConfig({ httpProxy: 'http://***:***@evil.example:7890/' })
+  assert.equal(manager.getConfig().httpProxy, 'http://***:***@evil.example:7890/')
+
+  // Restore real proxy, verify omitting preserves it, and "" / null clears it.
+  manager.saveConfig({ httpProxy: 'http://alice:supersecret@127.0.0.1:7890' })
+  manager.saveConfig({ refreshIntervalSeconds: 120 })
+  assert.equal(manager.getConfig().httpProxy, 'http://alice:supersecret@127.0.0.1:7890')
+
+  manager.saveConfig(JSON.parse(JSON.stringify({ httpProxy: '' })))
+  assert.equal('httpProxy' in manager.getConfig(), false)
+  const secretsAfterEmpty = JSON.parse(readFileSync(join(home, 'quota-secrets.json'), 'utf8'))
+  assert.equal(secretsAfterEmpty.secrets.proxy, undefined)
+
+  manager.saveConfig({ httpProxy: 'http://bob:pw@127.0.0.1:7891' })
+  manager.saveConfig(JSON.parse(JSON.stringify({ httpProxy: null })))
+  assert.equal('httpProxy' in manager.getConfig(), false)
+})
+
+test('standard providers distinguish cleared vs omitted baseUrl, groupId, and codex.oauth', () => {
+  const home = makeHome()
+  const manager = new QuotaManager()
+
+  manager.saveConfig({
+    deepseek: { enabled: true, apiKey: 'sk-ds', baseUrl: 'https://proxy.ds.example' },
+    minimax: { enabled: true, apiKey: 'sk-mm', groupId: 'grp-123' },
+    codex: {
+      enabled: true,
+      autoDetectLocal: false,
+      oauth: { accessToken: 'codex-tok', refreshToken: 'codex-rt', accountId: 'acct-1', expiresAt: 12345 },
+    },
+  })
+
+  // Omitting preserves existing fields.
+  manager.saveConfig(JSON.parse(JSON.stringify({ refreshIntervalSeconds: 75 })))
+  assert.equal(manager.getConfig().deepseek?.baseUrl, 'https://proxy.ds.example')
+  assert.equal(manager.getConfig().minimax?.groupId, 'grp-123')
+  assert.equal(manager.getConfig().codex?.oauth?.accessToken, 'codex-tok')
+
+  // Explicit empty / whitespace / null clears baseUrl, groupId, and codex.oauth.
+  manager.saveConfig(
+    JSON.parse(
+      JSON.stringify({
+        deepseek: { enabled: true, baseUrl: '' },
+        minimax: { enabled: true, groupId: '   ' },
+        codex: { enabled: false, oauth: null, autoDetectLocal: false },
+      }),
+    ),
+  )
+
+  assert.equal('baseUrl' in (manager.getConfig().deepseek || {}), false)
+  assert.equal('groupId' in (manager.getConfig().minimax || {}), false)
+  assert.equal('oauth' in (manager.getConfig().codex || {}), false)
+  const diskSecrets = JSON.parse(readFileSync(join(home, 'quota-secrets.json'), 'utf8'))
+  assert.equal(diskSecrets.secrets.providers.codex, undefined)
+})
+
 // ------------------------------------------------------------------ agent routing
 
 test('smart routing picks the highest quantified headroom, never a liveness/balance card', async () => {

@@ -19,7 +19,7 @@ import {
 } from '../src/client/api.ts'
 import { formatWindowSubtitle, formatClockTime } from '../src/client/view.ts'
 import { compactHudAmount } from '../src/client/hud.ts'
-import { alarmNotificationKey, formatErrorForUi } from '../src/client/controller.ts'
+import { alarmNotificationKey, formatErrorForUi, QuotaController } from '../src/client/controller.ts'
 
 test('resolveApiBase prefers the desktop transport base', () => {
   const base = resolveApiBase({
@@ -261,4 +261,58 @@ test('formatErrorForUi always yields readable text', () => {
   assert.equal(formatErrorForUi('boom'), 'boom')
   assert.equal(formatErrorForUi(undefined), '未知错误')
   assert.equal(formatErrorForUi({}), '未知错误')
+})
+
+test('QuotaController.saveConfig syncs masked server config and propagates save errors', async () => {
+  const initialCfg = {
+    deepseek: { enabled: true, apiKey: '••••••••' },
+    antigravity: { enabled: true, source: 'auto', cliPath: '/old/agy' },
+  }
+  const normalizedCfg = {
+    deepseek: { enabled: true, apiKey: '••••••••' },
+    antigravity: { enabled: true, source: 'auto' },
+  }
+
+  let shouldFail = false
+  const fakeApi = {
+    async getConfig() {
+      return initialCfg
+    },
+    async saveConfig() {
+      if (shouldFail) throw new Error('保存配置失败 (500): 写入失败')
+      return normalizedCfg
+    },
+    async getCards() {
+      return { cards: [], allCards: [], alarms: [], lastUpdated: Date.now() }
+    },
+  }
+
+  const controller = new QuotaController(fakeApi)
+  try {
+    await controller.loadConfig()
+    assert.equal(controller.getSnapshot().config?.antigravity?.cliPath, '/old/agy')
+
+    // On success, client state stores the normalized/masked config returned by the server (no plaintext key or empty cliPath).
+    await controller.saveConfig({
+      deepseek: { enabled: true, apiKey: 'sk-plaintext-submitted' },
+      antigravity: { enabled: true, source: 'auto', cliPath: '' },
+    })
+    assert.equal(controller.getSnapshot().config?.deepseek?.apiKey, '••••••••')
+    assert.equal('cliPath' in (controller.getSnapshot().config?.antigravity || {}), false)
+
+    // On failure, client state rolls back and saveConfig rejects so UI callers do not show success toast.
+    shouldFail = true
+    await assert.rejects(
+      controller.saveConfig({
+        deepseek: { enabled: true, apiKey: 'sk-should-rollback' },
+        antigravity: { enabled: true, source: 'cli' },
+      }),
+      /保存配置失败 \(500\)/,
+    )
+    assert.equal(controller.getSnapshot().config?.antigravity?.source, 'auto')
+    assert.equal(controller.getSnapshot().config?.deepseek?.apiKey, '••••••••')
+    assert.match(controller.getSnapshot().error || '', /保存配置失败 \(500\)/)
+  } finally {
+    controller.destroy()
+  }
 })

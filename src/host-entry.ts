@@ -6,7 +6,7 @@
  * so the bundle keeps the same named exports the previous hand-concatenated build had.
  *
  * @package dsh-quota
- * @version 0.5.0
+ * @version 0.5.1
  */
 export { apply, inject, VERSION } from './index.ts'
 
@@ -35,6 +35,7 @@ export {
   agyCliCandidates,
   buildAgyCliEnv,
   defaultAgyCachePath,
+  expandHomePath,
   extractVerificationUrl,
   parseAgyPowertoolsCache,
   parseAgyUsageOutput,

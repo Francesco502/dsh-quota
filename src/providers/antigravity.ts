@@ -37,10 +37,26 @@ interface ResolvedOptions {
   emailHint?: string
 }
 
+function resolveOptionalPath(
+  accountConfig: AccountConfigItem | undefined,
+  field: 'cliPath' | 'homeDir',
+  fallback?: string,
+): string | undefined {
+  if (
+    accountConfig &&
+    Object.prototype.hasOwnProperty.call(accountConfig, field) &&
+    (accountConfig as any)[field] !== undefined
+  ) {
+    const raw = (accountConfig as any)[field]
+    return typeof raw === 'string' ? raw.trim() || undefined : undefined
+  }
+  return fallback?.trim() || undefined
+}
+
 function resolveOptions(config: QuotaConfig, accountConfig?: AccountConfigItem): ResolvedOptions {
   const source = normalizeAntigravitySource(accountConfig?.source ?? config.antigravity?.source)
-  const cliPath = accountConfig?.cliPath?.trim() || config.antigravity?.cliPath?.trim() || undefined
-  const homeDir = accountConfig?.homeDir?.trim() || config.antigravity?.homeDir?.trim() || undefined
+  const cliPath = resolveOptionalPath(accountConfig, 'cliPath', config.antigravity?.cliPath)
+  const homeDir = resolveOptionalPath(accountConfig, 'homeDir', config.antigravity?.homeDir)
   const extraCachePath =
     typeof accountConfig?.extra?.cachePath === 'string' ? accountConfig.extra.cachePath.trim() : ''
   const cachePath = extraCachePath || config.antigravity?.cachePath?.trim() || undefined
@@ -57,11 +73,17 @@ function formatCliError(err: AgyCliError): string {
   return err.message
 }
 
-function buildMissingCliError(explicitPath?: string): AgyCliError {
+function buildMissingCliError(explicitPath?: string, envOverride?: string): AgyCliError {
   if (explicitPath) {
     return new AgyCliError(
       'cli-missing',
       `未找到可执行的官方 agy CLI (${explicitPath})。请检查路径配置或重新安装官方 agy CLI 并运行 agy 登录`,
+    )
+  }
+  if (envOverride) {
+    return new AgyCliError(
+      'cli-missing',
+      `环境变量 AGY_CLI_BIN 指向的官方 agy CLI 不存在或不可执行 (${envOverride})。请检查 AGY_CLI_BIN 配置或清空以自动探测 PATH`,
     )
   }
   return new AgyCliError(
@@ -94,7 +116,8 @@ export class AntigravityProvider implements IQuotaProvider {
 
     const resolvedPath = resolvePath({ explicitPath: opts.cliPath })
     if (!resolvedPath) {
-      throw buildMissingCliError(opts.cliPath)
+      const envOverride = !opts.cliPath ? process.env.AGY_CLI_BIN?.trim() || undefined : undefined
+      throw buildMissingCliError(opts.cliPath, envOverride)
     }
 
     return runCli({

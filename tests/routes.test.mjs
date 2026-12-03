@@ -6,7 +6,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { makeQuotaRoutes } from '../src/routes.ts'
+import { QuotaManager } from '../src/core/manager.ts'
 
 function fakeManager(overrides = {}) {
   const calls = { getQuotaCards: 0, saveConfig: 0, historyDays: [] }
@@ -173,4 +177,134 @@ test('returns 410 for deprecated antigravity OAuth start route', async () => {
     assert.equal(body.ok, false)
     assert.match(body.error, /agy CLI|6\(a\)/)
   })
+})
+
+test('HTTP POST /config cleans legacy antigravity OAuth and distinguishes cleared vs omitted paths', async () => {
+  const prevHome = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'dsh-quota-routes-'))
+  process.env.DSH_HOME = home
+  let server
+  try {
+    writeFileSync(
+      join(home, 'quota-config.json'),
+      JSON.stringify({
+        deepseek: { enabled: true },
+        antigravity: {
+          enabled: true,
+          source: 'auto',
+          cliPath: '/custom/agy',
+          homeDir: '/custom/home',
+          autoDetectLocal: true,
+          oauth: { email: 'legacy@example.com' },
+        },
+      }),
+    )
+    writeFileSync(
+      join(home, 'quota-secrets.json'),
+      JSON.stringify({
+        version: 1,
+        secrets: {
+          providers: {
+            antigravity: { oauth: { accessToken: 'ya29.legacy', refreshToken: '1//legacy' } },
+          },
+          accounts: {},
+          custom: {},
+        },
+      }),
+    )
+
+    const manager = new QuotaManager()
+    const started = await startServer(manager)
+    server = started.server
+    const { base } = started
+
+    const getBefore = await fetch(`${base}/api/dsh-quota/config`, {
+      headers: { 'X-DSH-Quota': '1' },
+    })
+    assert.equal(getBefore.status, 200)
+    const safeBefore = await getBefore.json()
+    assert.equal('oauth' in safeBefore.antigravity, false)
+    assert.equal('autoDetectLocal' in safeBefore.antigravity, false)
+    assert.equal(safeBefore.antigravity.cliPath, '/custom/agy')
+    assert.equal(safeBefore.antigravity.homeDir, '/custom/home')
+
+    // Omitting cliPath / homeDir over HTTP preserves them while cleaning legacy oauth/autoDetectLocal.
+    const postOmit = await fetch(`${base}/api/dsh-quota/config`, {
+      method: 'POST',
+      headers: { 'X-DSH-Quota': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        httpProxy: 'http://user:pw123@127.0.0.1:7890',
+        deepseek: { enabled: true, baseUrl: 'https://relay.example', apiKey: 'sk-ds' },
+        codex: { enabled: true, oauth: { accessToken: 'cx-tok', expiresAt: 10 } },
+        antigravity: { enabled: true, source: 'cli' },
+      }),
+    })
+    assert.equal(postOmit.status, 200)
+    const omitBody = await postOmit.json()
+    assert.equal(omitBody.ok, true)
+    assert.equal(omitBody.config.httpProxy, 'http://***:***@127.0.0.1:7890/')
+    assert.equal(omitBody.config.deepseek.apiKey, '••••••••')
+
+    const diskConfig1 = JSON.parse(readFileSync(join(home, 'quota-config.json'), 'utf8'))
+    const diskSecrets1 = JSON.parse(readFileSync(join(home, 'quota-secrets.json'), 'utf8'))
+    assert.equal('oauth' in diskConfig1.antigravity, false)
+    assert.equal('autoDetectLocal' in diskConfig1.antigravity, false)
+    assert.equal(diskSecrets1.secrets.providers.antigravity, undefined)
+    assert.equal(diskConfig1.antigravity.cliPath, '/custom/agy')
+    assert.equal(diskConfig1.antigravity.homeDir, '/custom/home')
+    assert.equal(diskSecrets1.secrets.proxy, 'http://user:pw123@127.0.0.1:7890')
+
+    // Round-tripping the masked safe config preserves httpProxy credentials, while sending "" / null clears fields.
+    const postClear = await fetch(`${base}/api/dsh-quota/config`, {
+      method: 'POST',
+      headers: { 'X-DSH-Quota': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        httpProxy: omitBody.config.httpProxy,
+        deepseek: { enabled: true, baseUrl: '' },
+        codex: { enabled: false, oauth: null },
+        antigravity: { enabled: true, source: 'auto', cliPath: '', homeDir: null },
+      }),
+    })
+    assert.equal(postClear.status, 200)
+    const clearBody = await postClear.json()
+    assert.equal(clearBody.ok, true)
+    assert.equal('cliPath' in clearBody.config.antigravity, false)
+    assert.equal('homeDir' in clearBody.config.antigravity, false)
+    assert.equal('baseUrl' in clearBody.config.deepseek, false)
+    assert.equal('oauth' in clearBody.config.codex, false)
+
+    const diskSecretsMid = JSON.parse(readFileSync(join(home, 'quota-secrets.json'), 'utf8'))
+    assert.equal(diskSecretsMid.secrets.proxy, 'http://user:pw123@127.0.0.1:7890')
+
+    // Explicitly sending httpProxy: "" clears the saved proxy over HTTP.
+    const postClearProxy = await fetch(`${base}/api/dsh-quota/config`, {
+      method: 'POST',
+      headers: { 'X-DSH-Quota': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ httpProxy: '' }),
+    })
+    assert.equal(postClearProxy.status, 200)
+    const clearProxyBody = await postClearProxy.json()
+    assert.equal('httpProxy' in clearProxyBody.config, false)
+
+    const getAfter = await fetch(`${base}/api/dsh-quota/config`, {
+      headers: { 'X-DSH-Quota': '1' },
+    })
+    assert.equal(getAfter.status, 200)
+    const safeAfter = await getAfter.json()
+    assert.equal('cliPath' in safeAfter.antigravity, false)
+    assert.equal('homeDir' in safeAfter.antigravity, false)
+    assert.equal('httpProxy' in safeAfter, false)
+
+    const diskConfig2 = JSON.parse(readFileSync(join(home, 'quota-config.json'), 'utf8'))
+    const diskSecrets2 = JSON.parse(readFileSync(join(home, 'quota-secrets.json'), 'utf8'))
+    assert.equal('cliPath' in diskConfig2.antigravity, false)
+    assert.equal('homeDir' in diskConfig2.antigravity, false)
+    assert.equal(diskSecrets2.secrets.proxy, undefined)
+    assert.equal(diskSecrets2.secrets.providers.codex, undefined)
+  } finally {
+    if (server) await new Promise((resolve) => server.close(resolve))
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    rmSync(home, { recursive: true, force: true })
+  }
 })

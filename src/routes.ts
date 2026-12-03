@@ -283,7 +283,7 @@ export function makeQuotaRoutes(manager: QuotaManager): Route[] {
         void manager.getQuotaCards(true).catch((err: any) => {
           console.warn('[dsh-quota] background refresh after config save failed:', err?.message ?? err)
         })
-        sendJson(res, 200, { ok: true })
+        sendJson(res, 200, { ok: true, config: manager.getSafeConfig() })
       }),
     },
     {
@@ -297,7 +297,7 @@ export function makeQuotaRoutes(manager: QuotaManager): Route[] {
           const { oauth: _legacyOauth, ...codex } = current.codex ?? {}
           manager.saveConfig({
             ...current,
-            codex: { ...codex, enabled: true, autoDetectLocal: true },
+            codex: { ...codex, oauth: null as any, enabled: true, autoDetectLocal: true },
           })
           void manager.getQuotaCards(true).catch(() => {})
         }, cfg.httpProxy, cfg.proxyMode)

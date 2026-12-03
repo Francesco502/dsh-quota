@@ -2245,7 +2245,7 @@ export function renderQuotaApp(
             } else if (card.provider === 'cursor' && isErr) {
               actionBtn = '<button class="quota-btn action btn-login-cursor">连接 Cursor</button>'
             } else if (card.provider === 'antigravity' && isErr) {
-              actionBtn = `<button type="button" class="quota-btn action btn-open-drawer" data-id="${esc(card.id)}" data-custom="false">配置数据源</button>`
+              actionBtn = `<button type="button" class="quota-btn action btn-open-drawer" data-id="${esc(card.provider)}" data-custom="false">配置数据源</button>`
             }
 
             let bodyHtml = ''
@@ -3014,14 +3014,21 @@ export function renderQuotaApp(
               if (id === 'cursor') { clearObj.sessionToken = ''; clearObj.autoDetectLocal = false }
               else if (id === 'antigravity') {
                 clearObj.source = 'auto'
-                clearObj.cliPath = undefined
-                clearObj.homeDir = undefined
-                clearObj.oauth = undefined
-                clearObj.autoDetectLocal = undefined
+                clearObj.cliPath = ''
+                clearObj.homeDir = ''
+                clearObj.cachePath = ''
               }
-              else if (id === 'codex') { clearObj.oauth = undefined; clearObj.autoDetectLocal = false }
+              else if (id === 'codex') { clearObj.oauth = null; clearObj.autoDetectLocal = false }
               else if (id === 'github_copilot') { clearObj.token = ''; clearObj.autoDetectLocal = false }
               else { clearObj.apiKey = ''; clearObj.baseUrl = '' }
+
+              const prevProvCfg =
+                id === 'antigravity'
+                  ? (() => {
+                      const { oauth: _oauth, autoDetectLocal: _auto, ...rest } = ((currentCfg as any)[id] || {}) as Record<string, any>
+                      return rest
+                    })()
+                  : (currentCfg as any)[id]
 
               try {
                 await controller.saveConfig({
@@ -3029,7 +3036,7 @@ export function renderQuotaApp(
                   enabledProviders,
                   floatingHudProviders,
                   [id]: {
-                    ...(currentCfg as any)[id],
+                    ...prevProvCfg,
                     ...clearObj,
                   },
                 })
@@ -3220,7 +3227,7 @@ export function renderQuotaApp(
       const enableNotification = (container.querySelector('#pref-notify-switch') as HTMLInputElement)?.checked ?? true
       const alarmThresholdPercent = parseInt((container.querySelector('#pref-alarm-slider') as HTMLInputElement)?.value || '15', 10)
       const refreshIntervalSeconds = parseInt((container.querySelector('#pref-refresh-select') as HTMLSelectElement)?.value || '60', 10)
-      const httpProxy = (container.querySelector('#pref-proxy-input') as HTMLInputElement)?.value.trim()
+      const proxyInput = container.querySelector('#pref-proxy-input') as HTMLInputElement | null
 
       const currentCfg = controller.getSnapshot().config || {}
       try {
@@ -3230,7 +3237,7 @@ export function renderQuotaApp(
           enableNotification,
           alarmThresholdPercent,
           refreshIntervalSeconds,
-          httpProxy: httpProxy || undefined,
+          ...(proxyInput ? { httpProxy: proxyInput.value.trim() } : {}),
         })
         showToast('偏好设置已保存！', 'success')
       } catch (err: any) {
@@ -3273,9 +3280,12 @@ export function renderQuotaApp(
             content: '确认导入该配置文件吗？导入后现有配置将被覆盖并即刻生效。',
             confirmText: '立即导入',
             onConfirm: async () => {
-              await controller.saveConfig(parsed)
-              showToast('配置导入成功并已即刻生效！', 'success')
-              void controller.refresh(true)
+              try {
+                await controller.saveConfig(parsed)
+                showToast('配置导入成功并已即刻生效！', 'success')
+              } catch (err: any) {
+                showToast(`导入失败: ${err.message}`, 'error')
+              }
             },
           })
         } catch (err: any) {
@@ -3405,8 +3415,8 @@ export function renderQuotaApp(
           else if (prov === 'github_copilot') provUpdate.token = val
           else provUpdate.apiKey = val
         }
-        if (baseInput) provUpdate.baseUrl = baseInput.value.trim() || undefined
-        if (groupInput) provUpdate.groupId = groupInput.value.trim() || undefined
+        if (baseInput) provUpdate.baseUrl = baseInput.value.trim()
+        if (groupInput) provUpdate.groupId = groupInput.value.trim()
 
         if (prov === 'cursor') {
           const autoDetect = (container.querySelector('#drawer-cursor-auto') as HTMLInputElement | null)?.checked ?? true
@@ -3414,12 +3424,10 @@ export function renderQuotaApp(
         } else if (prov === 'antigravity') {
           const srcVal = (container.querySelector('#drawer-antigravity-source') as HTMLSelectElement | null)?.value
           provUpdate.source = srcVal === 'cli' || srcVal === 'cache' ? srcVal : 'auto'
-          const cliPathVal = (container.querySelector('#drawer-antigravity-cli-path') as HTMLInputElement | null)?.value.trim() || ''
-          const homeDirVal = (container.querySelector('#drawer-antigravity-home-dir') as HTMLInputElement | null)?.value.trim() || ''
-          provUpdate.cliPath = cliPathVal || undefined
-          provUpdate.homeDir = homeDirVal || undefined
-          provUpdate.oauth = undefined
-          provUpdate.autoDetectLocal = undefined
+          const cliPathInput = container.querySelector('#drawer-antigravity-cli-path') as HTMLInputElement | null
+          const homeDirInput = container.querySelector('#drawer-antigravity-home-dir') as HTMLInputElement | null
+          if (cliPathInput) provUpdate.cliPath = cliPathInput.value.trim()
+          if (homeDirInput) provUpdate.homeDir = homeDirInput.value.trim()
         } else if (prov === 'codex') {
           const autoDetect = (container.querySelector('#drawer-codex-auto') as HTMLInputElement | null)?.checked ?? true
           provUpdate.autoDetectLocal = autoDetect
@@ -3446,6 +3454,14 @@ export function renderQuotaApp(
           [prov]: customName || '',
         }
 
+        const prevProvCfg =
+          prov === 'antigravity'
+            ? (() => {
+                const { oauth: _oauth, autoDetectLocal: _auto, ...rest } = ((currentCfg as any)[prov] || {}) as Record<string, any>
+                return rest
+              })()
+            : (currentCfg as any)[prov]
+
         try {
           await controller.saveConfig({
             ...currentCfg,
@@ -3455,13 +3471,12 @@ export function renderQuotaApp(
             providerOrder,
             customNames: updatedCustomNames,
             [prov]: {
-              ...(currentCfg as any)[prov],
+              ...prevProvCfg,
               ...provUpdate,
             },
           })
           showToast(`「${customName || meta?.name || prov}」配置已保存生效！`, 'success')
           closeDrawer()
-          void controller.refreshSingle(prov)
         } catch (err: any) {
           showToast(`保存失败: ${err.message}`, 'error')
         }
@@ -3516,14 +3531,21 @@ export function renderQuotaApp(
               if (prov === 'cursor') { clearObj.sessionToken = ''; clearObj.autoDetectLocal = false }
               else if (prov === 'antigravity') {
                 clearObj.source = 'auto'
-                clearObj.cliPath = undefined
-                clearObj.homeDir = undefined
-                clearObj.oauth = undefined
-                clearObj.autoDetectLocal = undefined
+                clearObj.cliPath = ''
+                clearObj.homeDir = ''
+                clearObj.cachePath = ''
               }
-              else if (prov === 'codex') { clearObj.oauth = undefined; clearObj.autoDetectLocal = false }
+              else if (prov === 'codex') { clearObj.oauth = null; clearObj.autoDetectLocal = false }
               else if (prov === 'github_copilot') { clearObj.token = ''; clearObj.autoDetectLocal = false }
               else { clearObj.apiKey = ''; clearObj.baseUrl = '' }
+
+              const prevProvCfg =
+                prov === 'antigravity'
+                  ? (() => {
+                      const { oauth: _oauth, autoDetectLocal: _auto, ...rest } = ((currentCfg as any)[prov] || {}) as Record<string, any>
+                      return rest
+                    })()
+                  : (currentCfg as any)[prov]
 
               try {
                 await controller.saveConfig({
@@ -3531,7 +3553,7 @@ export function renderQuotaApp(
                   enabledProviders,
                   floatingHudProviders,
                   [prov]: {
-                    ...(currentCfg as any)[prov],
+                    ...prevProvCfg,
                     ...clearObj,
                   },
                 })
@@ -3558,14 +3580,14 @@ export function renderQuotaApp(
         let accConfig: AccountConfigItem | undefined
         if (prov === 'antigravity') {
           const srcVal = (container.querySelector('#drawer-antigravity-source') as HTMLSelectElement | null)?.value
-          const cliPathVal = (container.querySelector('#drawer-antigravity-cli-path') as HTMLInputElement | null)?.value.trim() || undefined
-          const homeDirVal = (container.querySelector('#drawer-antigravity-home-dir') as HTMLInputElement | null)?.value.trim() || undefined
+          const cliPathInput = container.querySelector('#drawer-antigravity-cli-path') as HTMLInputElement | null
+          const homeDirInput = container.querySelector('#drawer-antigravity-home-dir') as HTMLInputElement | null
           accConfig = {
             id: prov,
             provider: prov,
             source: srcVal === 'cli' || srcVal === 'cache' ? srcVal : 'auto',
-            cliPath: cliPathVal,
-            homeDir: homeDirVal,
+            ...(cliPathInput ? { cliPath: cliPathInput.value.trim() } : {}),
+            ...(homeDirInput ? { homeDir: homeDirInput.value.trim() } : {}),
           }
         } else {
           const keyVal = keyInput?.value.trim() || ''

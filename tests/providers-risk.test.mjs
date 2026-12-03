@@ -21,7 +21,10 @@ import { CursorProvider } from '../src/providers/cursor.ts'
 import { AntigravityProvider } from '../src/providers/antigravity.ts'
 import {
   AgyCliError,
+  agyCliCandidates,
   buildAgyCliEnv,
+  defaultAgyCachePath,
+  expandHomePath,
   extractVerificationUrl,
   parseAgyPowertoolsCache,
   parseAgyUsageOutput,
@@ -639,6 +642,126 @@ test('antigravity: static ToS §6(a) compliance guard (no cloudcode-pa / hub UA 
     for (const token of forbidden) {
       assert.equal(content.includes(token), false, `${rel} must not contain "${token}"`)
     }
+  }
+})
+
+test('antigravity: cleared accountConfig cliPath/homeDir do not fall back to saved config paths', async () => {
+  const seen = []
+  const provider = new AntigravityProvider({
+    resolveCliPath: ({ explicitPath } = {}) => {
+      seen.push({ phase: 'resolve', explicitPath })
+      return explicitPath ?? '/auto/bin/agy'
+    },
+    runCli: async (opts) => {
+      seen.push({ phase: 'run', cliPath: opts.cliPath, homeDir: opts.homeDir })
+      return {
+        usage: parseAgyUsageOutput({
+          status: 'SUCCESS',
+          command: {
+            name: 'usage',
+            data: {
+              groups: [{ name: 'Gemini Models', buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.9 }] }],
+            },
+          },
+        }),
+        raw: {},
+      }
+    },
+  })
+
+  const cfg = baseConfig({
+    antigravity: {
+      enabled: true,
+      source: 'cli',
+      cliPath: '/saved/bin/agy',
+      homeDir: '/saved/home',
+    },
+  })
+
+  // Explicit empty strings (drawer inputs cleared before saving) must override saved paths.
+  const clearedRes = await provider.testConnection(cfg, {
+    id: 'antigravity',
+    provider: 'antigravity',
+    source: 'cli',
+    cliPath: '',
+    homeDir: '',
+  })
+  assert.equal(clearedRes.ok, true)
+  assert.deepEqual(seen, [
+    { phase: 'resolve', explicitPath: undefined },
+    { phase: 'run', cliPath: '/auto/bin/agy', homeDir: undefined },
+  ])
+
+  seen.length = 0
+  // Omitted fields on accountConfig inherit from config.antigravity.
+  const inherited = await provider.fetchCard(cfg, {
+    id: 'antigravity',
+    provider: 'antigravity',
+    source: 'cli',
+  })
+  assert.equal(inherited.card.status, 'ok')
+  assert.deepEqual(seen, [
+    { phase: 'resolve', explicitPath: '/saved/bin/agy' },
+    { phase: 'run', cliPath: '/saved/bin/agy', homeDir: '/saved/home' },
+  ])
+})
+
+test('antigravity: tilde expansion, Linux keyring env gating, and AGY_CLI_BIN diagnostic', async () => {
+  assert.equal(expandHomePath('~', '/Users/alice', 'darwin'), '/Users/alice')
+  assert.equal(expandHomePath('~/.local/bin/agy', '/Users/alice', 'darwin'), '/Users/alice/.local/bin/agy')
+  assert.equal(expandHomePath('~\\agy.exe', 'C:\\Users\\alice', 'win32'), 'C:\\Users\\alice\\agy.exe')
+  assert.equal(expandHomePath('/usr/local/bin/agy', '/Users/alice', 'darwin'), '/usr/local/bin/agy')
+  assert.equal(expandHomePath('   ', '/Users/alice', 'darwin'), undefined)
+
+  assert.deepEqual(
+    agyCliCandidates({}, '/Users/alice', '~/.local/bin/agy', 'darwin'),
+    ['/Users/alice/.local/bin/agy'],
+  )
+  assert.equal(
+    defaultAgyCachePath('~/agy-home'),
+    join(expandHomePath('~/agy-home'), '.gemini', 'antigravity', 'plugin_data', 'agy-powertools', 'quota-samples.json'),
+  )
+
+  const defaultSessionEnv = buildAgyCliEnv({
+    parentEnv: {
+      PATH: '/usr/bin',
+      HOME: '/home/bob',
+      DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+      XDG_RUNTIME_DIR: '/run/user/1000',
+    },
+    platform: 'linux',
+  })
+  assert.equal(defaultSessionEnv.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/run/user/1000/bus')
+  assert.equal(defaultSessionEnv.XDG_RUNTIME_DIR, '/run/user/1000')
+
+  const tildeIsolatedEnv = buildAgyCliEnv({
+    parentEnv: {
+      PATH: '/usr/bin',
+      HOME: '/home/bob',
+      DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+      XDG_RUNTIME_DIR: '/run/user/1000',
+    },
+    platform: 'linux',
+    homeDir: '~/agy-acc-2',
+  })
+  assert.equal(tildeIsolatedEnv.HOME, '/home/bob/agy-acc-2')
+  assert.equal(tildeIsolatedEnv.DBUS_SESSION_BUS_ADDRESS, undefined, 'isolated account must not inherit host keyring')
+  assert.equal(tildeIsolatedEnv.XDG_RUNTIME_DIR, undefined)
+
+  const prevBin = process.env.AGY_CLI_BIN
+  process.env.AGY_CLI_BIN = '/nonexistent/custom-agy-bin'
+  try {
+    const provider = new AntigravityProvider({
+      resolveCliPath: () => undefined,
+      readCache: () => null,
+    })
+    const { card } = await provider.fetchCard(baseConfig({ antigravity: { enabled: true, source: 'cli' } }))
+    assert.equal(card.status, 'error')
+    assert.match(card.error, /AGY_CLI_BIN/)
+    assert.match(card.error, /\/nonexistent\/custom-agy-bin/)
+  } finally {
+    if (prevBin === undefined) delete process.env.AGY_CLI_BIN
+    else process.env.AGY_CLI_BIN = prevBin
   }
 })
 

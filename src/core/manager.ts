@@ -303,6 +303,123 @@ function mergeSecrets(config: QuotaConfig, secrets: Partial<SecretBundle> | unde
   return target
 }
 
+const ANTIGRAVITY_OPTIONAL_PATH_FIELDS = ['cliPath', 'homeDir', 'cachePath'] as const
+const ANTIGRAVITY_ACCOUNT_PATH_FIELDS = ['cliPath', 'homeDir'] as const
+const OPTIONAL_PROVIDER_STRING_FIELDS = ['baseUrl', 'groupId', 'name'] as const
+
+function sanitizeOptionalStringField(
+  target: Record<string, any>,
+  incoming: Record<string, any> | undefined,
+  field: string,
+): void {
+  if (incoming && Object.prototype.hasOwnProperty.call(incoming, field)) {
+    const val = incoming[field]
+    if (typeof val === 'string' && val.trim().length > 0) {
+      target[field] = val.trim()
+    } else {
+      delete target[field]
+    }
+    return
+  }
+  if (Object.prototype.hasOwnProperty.call(target, field)) {
+    const val = target[field]
+    if (typeof val === 'string' && val.trim().length > 0) {
+      target[field] = val.trim()
+    } else {
+      delete target[field]
+    }
+  }
+}
+
+function mergeAntigravityConfig(currentAg: any, incomingAg: any): QuotaConfig['antigravity'] {
+  const curObj = currentAg && typeof currentAg === 'object' ? currentAg : {}
+  const incObj = incomingAg && typeof incomingAg === 'object' ? incomingAg : undefined
+  const next: Record<string, any> = { ...curObj, ...(incObj || {}) }
+  delete next.oauth
+  delete next.autoDetectLocal
+  for (const field of ANTIGRAVITY_OPTIONAL_PATH_FIELDS) {
+    sanitizeOptionalStringField(next, incObj, field)
+  }
+  return next as QuotaConfig['antigravity']
+}
+
+function mergeStandardProviderConfig<T>(
+  currentProv: any,
+  incomingProv: any,
+  options?: { allowClearOauth?: boolean },
+): T {
+  const curObj = currentProv && typeof currentProv === 'object' ? currentProv : {}
+  const incObj = incomingProv && typeof incomingProv === 'object' ? incomingProv : undefined
+  const next: Record<string, any> = { ...curObj, ...(incObj || {}) }
+  for (const field of OPTIONAL_PROVIDER_STRING_FIELDS) {
+    sanitizeOptionalStringField(next, incObj, field)
+  }
+  if (options?.allowClearOauth && incObj && Object.prototype.hasOwnProperty.call(incObj, 'oauth')) {
+    const oauthVal = incObj.oauth
+    if (
+      oauthVal === null ||
+      oauthVal === undefined ||
+      (typeof oauthVal === 'object' && !Array.isArray(oauthVal) && Object.keys(oauthVal).length === 0)
+    ) {
+      delete next.oauth
+    }
+  }
+  return next as T
+}
+
+function resolveHttpProxy(currentProxy: string | undefined, incoming: QuotaConfig): string | undefined {
+  if (!Object.prototype.hasOwnProperty.call(incoming, 'httpProxy')) {
+    return currentProxy
+  }
+  const raw = (incoming as Record<string, unknown>).httpProxy
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    return undefined
+  }
+  const trimmed = raw.trim()
+  if (
+    currentProxy &&
+    (trimmed === '***' ||
+      trimmed === '••••••••' ||
+      trimmed.includes('••••') ||
+      trimmed === sanitizeProxyUrl(currentProxy))
+  ) {
+    return currentProxy
+  }
+  return trimmed
+}
+
+function normalizeAntigravityAccounts(
+  accounts: AccountConfigItem[] | undefined,
+  existingAccounts: AccountConfigItem[] | undefined,
+): AccountConfigItem[] | undefined {
+  if (!Array.isArray(accounts)) return accounts
+  const byId = new Map<string, AccountConfigItem>()
+  if (Array.isArray(existingAccounts)) {
+    for (const item of existingAccounts) {
+      if (item && typeof item === 'object' && typeof item.id === 'string') {
+        byId.set(item.id, item)
+      }
+    }
+  }
+  return accounts.map((acc) => {
+    if (!acc || typeof acc !== 'object' || acc.provider !== 'antigravity') return acc
+    const prev = typeof acc.id === 'string' ? byId.get(acc.id) : undefined
+    const next: Record<string, any> = { ...acc }
+    delete next.oauth
+    delete next.autoDetectLocal
+    for (const field of ANTIGRAVITY_ACCOUNT_PATH_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(acc, field)) {
+        sanitizeOptionalStringField(next, acc, field)
+      } else if (prev && typeof (prev as any)[field] === 'string' && (prev as any)[field].trim().length > 0) {
+        next[field] = (prev as any)[field].trim()
+      } else {
+        delete next[field]
+      }
+    }
+    return next as AccountConfigItem
+  })
+}
+
 export interface QuotaCardsResult {
   cards: AuthCardItem[]
   allCards: AuthCardItem[]
@@ -360,25 +477,81 @@ export class QuotaManager {
     this.configPath = join(dshDir, 'quota-config.json')
     this.secretsPath = join(dshDir, 'quota-secrets.json')
     this.loadConfig()
-    this.loadSecrets()
-    // Legacy installs kept keys inside quota-config.json; split them on first boot so the
-    // readable file stops carrying secrets even before the user saves anything.
-    if (!existsSync(this.secretsPath)) {
+    const hadLegacyAntigravitySecret = this.loadSecrets()
+    const prunedLegacyAntigravity = this.pruneLegacyAntigravityFields()
+    if (hadLegacyAntigravitySecret || prunedLegacyAntigravity) {
+      try {
+        this.persistSplit()
+      } catch {}
+    } else if (!existsSync(this.secretsPath)) {
+      // Legacy installs kept keys inside quota-config.json; split them on first boot so the
+      // readable file stops carrying secrets even before the user saves anything.
       try {
         const { secrets } = splitSecrets(this.config)
-        const hasAny = Object.keys(secrets.providers).length + Object.keys(secrets.accounts).length + Object.keys(secrets.custom).length > 0
+        const hasAny =
+          Object.keys(secrets.providers).length +
+          Object.keys(secrets.accounts).length +
+          Object.keys(secrets.custom).length +
+          (secrets.proxy ? 1 : 0) > 0
         if (hasAny) this.persistSplit()
       } catch {}
     }
   }
 
-  private loadSecrets(): void {
+  private loadSecrets(): boolean {
+    let hasLegacyAntigravitySecret = false
     try {
-      if (!existsSync(this.secretsPath)) return
+      if (!existsSync(this.secretsPath)) return false
       const raw = readFileSync(this.secretsPath, 'utf8')
       const parsed = JSON.parse(raw) as { version?: number; secrets?: Partial<SecretBundle> }
-      this.config = mergeSecrets(this.config, parsed?.secrets)
+      const secrets = parsed?.secrets
+      if (secrets?.providers && Object.prototype.hasOwnProperty.call(secrets.providers, 'antigravity')) {
+        hasLegacyAntigravitySecret = true
+      }
+      if (Array.isArray(this.config.accounts) && secrets?.accounts) {
+        for (const acc of this.config.accounts) {
+          if (
+            acc?.provider === 'antigravity' &&
+            typeof acc.id === 'string' &&
+            Object.prototype.hasOwnProperty.call(secrets.accounts, acc.id)
+          ) {
+            hasLegacyAntigravitySecret = true
+            break
+          }
+        }
+      }
+      this.config = mergeSecrets(this.config, secrets)
     } catch {}
+    return hasLegacyAntigravitySecret
+  }
+
+  private pruneLegacyAntigravityFields(): boolean {
+    let changed = false
+    const ag = this.config.antigravity as Record<string, any> | undefined
+    if (ag && typeof ag === 'object') {
+      if (Object.prototype.hasOwnProperty.call(ag, 'oauth')) {
+        delete ag.oauth
+        changed = true
+      }
+      if (Object.prototype.hasOwnProperty.call(ag, 'autoDetectLocal')) {
+        delete ag.autoDetectLocal
+        changed = true
+      }
+    }
+    if (Array.isArray(this.config.accounts)) {
+      for (const acc of this.config.accounts as Array<Record<string, any>>) {
+        if (!acc || typeof acc !== 'object' || acc.provider !== 'antigravity') continue
+        if (Object.prototype.hasOwnProperty.call(acc, 'oauth')) {
+          delete acc.oauth
+          changed = true
+        }
+        if (Object.prototype.hasOwnProperty.call(acc, 'autoDetectLocal')) {
+          delete acc.autoDetectLocal
+          changed = true
+        }
+      }
+    }
+    return changed
   }
 
   /** Persist the secret half first, then the secret-free config, both atomically. */
@@ -509,45 +682,32 @@ export class QuotaManager {
   saveConfig(newConfig: QuotaConfig): void {
     const current = this.config || {}
     const unmasked = restoreMaskedSecrets(newConfig, current)
+    const resolvedHttpProxy = resolveHttpProxy(current.httpProxy, unmasked)
     const merged: QuotaConfig = {
       ...current,
       ...unmasked,
       proxyMode: unmasked.proxyMode !== undefined ? unmasked.proxyMode : current.proxyMode,
-      httpProxy: unmasked.httpProxy !== undefined ? unmasked.httpProxy : current.httpProxy,
-      deepseek: { ...current.deepseek, ...unmasked.deepseek },
-      cursor: { ...current.cursor, ...unmasked.cursor },
-      codex: { ...current.codex, ...unmasked.codex },
-      antigravity: (() => {
-        const next = { ...current.antigravity, ...unmasked.antigravity }
-        if (
-          unmasked.antigravity &&
-          Object.prototype.hasOwnProperty.call(unmasked.antigravity, 'oauth') &&
-          unmasked.antigravity.oauth === undefined
-        ) {
-          delete next.oauth
-        }
-        if (
-          unmasked.antigravity &&
-          Object.prototype.hasOwnProperty.call(unmasked.antigravity, 'autoDetectLocal') &&
-          unmasked.antigravity.autoDetectLocal === undefined
-        ) {
-          delete next.autoDetectLocal
-        }
-        return next
-      })(),
-      github_copilot: { ...current.github_copilot, ...unmasked.github_copilot },
-      openai_billing: { ...current.openai_billing, ...unmasked.openai_billing },
-      claude: { ...current.claude, ...unmasked.claude },
-      kimi: { ...current.kimi, ...unmasked.kimi },
-      glm: { ...current.glm, ...unmasked.glm },
-      minimax: { ...current.minimax, ...unmasked.minimax },
-      qwen: { ...current.qwen, ...unmasked.qwen },
-      volcengine: { ...current.volcengine, ...unmasked.volcengine },
-      siliconflow: { ...current.siliconflow, ...unmasked.siliconflow },
-      openrouter: { ...current.openrouter, ...unmasked.openrouter },
-      opencode_go: { ...current.opencode_go, ...unmasked.opencode_go },
+      httpProxy: resolvedHttpProxy,
+      deepseek: mergeStandardProviderConfig(current.deepseek, unmasked.deepseek),
+      cursor: mergeStandardProviderConfig(current.cursor, unmasked.cursor),
+      codex: mergeStandardProviderConfig(current.codex, unmasked.codex, { allowClearOauth: true }),
+      antigravity: mergeAntigravityConfig(current.antigravity, unmasked.antigravity),
+      github_copilot: mergeStandardProviderConfig(current.github_copilot, unmasked.github_copilot),
+      openai_billing: mergeStandardProviderConfig(current.openai_billing, unmasked.openai_billing),
+      claude: mergeStandardProviderConfig(current.claude, unmasked.claude),
+      kimi: mergeStandardProviderConfig(current.kimi, unmasked.kimi),
+      glm: mergeStandardProviderConfig(current.glm, unmasked.glm),
+      minimax: mergeStandardProviderConfig(current.minimax, unmasked.minimax),
+      qwen: mergeStandardProviderConfig(current.qwen, unmasked.qwen),
+      volcengine: mergeStandardProviderConfig(current.volcengine, unmasked.volcengine),
+      siliconflow: mergeStandardProviderConfig(current.siliconflow, unmasked.siliconflow),
+      openrouter: mergeStandardProviderConfig(current.openrouter, unmasked.openrouter),
+      opencode_go: mergeStandardProviderConfig(current.opencode_go, unmasked.opencode_go),
       custom_compatible: unmasked.custom_compatible !== undefined ? unmasked.custom_compatible : current.custom_compatible,
-      accounts: unmasked.accounts !== undefined ? unmasked.accounts : current.accounts,
+      accounts: normalizeAntigravityAccounts(
+        unmasked.accounts !== undefined ? unmasked.accounts : current.accounts,
+        current.accounts,
+      ),
       enabledProviders: unmasked.enabledProviders !== undefined ? unmasked.enabledProviders : current.enabledProviders,
       floatingHudProviders: unmasked.floatingHudProviders !== undefined ? unmasked.floatingHudProviders : current.floatingHudProviders,
       floatingHudMetrics: unmasked.floatingHudMetrics !== undefined ? unmasked.floatingHudMetrics : current.floatingHudMetrics,
@@ -560,6 +720,9 @@ export class QuotaManager {
         }
         return combined
       })(),
+    }
+    if (resolvedHttpProxy === undefined) {
+      delete merged.httpProxy
     }
 
     this.config = merged
@@ -614,8 +777,16 @@ export class QuotaManager {
           if (typeof out[key] === 'string' && out[key]) out[key] = maskSecret(out[key])
         }
         maskOauth(out)
+        if (out.provider === 'antigravity') {
+          delete out.oauth
+          delete out.autoDetectLocal
+        }
         return out
       })
+    }
+    if (copy.antigravity && typeof copy.antigravity === 'object') {
+      delete copy.antigravity.oauth
+      delete copy.antigravity.autoDetectLocal
     }
     return copy
   }

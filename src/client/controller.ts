@@ -429,12 +429,20 @@ export class QuotaController {
     this.loading = true
     this.emit()
     try {
-      await this.api.saveConfig(cfg)
+      const savedConfig = await this.api.saveConfig(cfg)
+      if (savedConfig) {
+        this.config = savedConfig
+      } else {
+        try {
+          this.config = await this.api.getConfig()
+        } catch {}
+      }
       this.startPolling()
       await this.refresh(true)
     } catch (err: any) {
       this.config = previousConfig
       this.error = formatErrorForUi(err)
+      throw err
     } finally {
       this.loading = false
       this.emit()

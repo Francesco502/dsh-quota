@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-03
+
+### Fixed
+- **Antigravity 升级与保存时清理废弃字段**：
+  - `QuotaManager` 启动加载时自动执行一次零操作迁移，移除历史配置和 `quota-secrets.json` 中残留的 `antigravity.oauth` / `autoDetectLocal`（含 `accounts[]` 中 `provider === 'antigravity'` 条目）；
+  - `QuotaManager.saveConfig()` 在任意保存时同样强制清理这些废弃字段，`GET /api/dsh-quota/config` (`getSafeConfig()`) 也过滤它们。
+- **区分「清空路径」与「未修改路径」及 `~` 路径展开**：
+  - 前端保存/清除凭据时显式发送空字符串 `""`（不再因 `undefined` 在 `JSON.stringify` 时被丢弃），服务端对 `cliPath`、`homeDir`、`cachePath` 严格区分「未传入（保留原值）」与「显式清空（`""` / 空白 / `null` / `undefined` 时删除）」；
+  - 设置抽屉「测试连接」清空 `cliPath` 或 `homeDir` 时不再回退到已保存旧路径；多账号 Antigravity 错误卡片「配置数据源」按钮改为绑定 `card.provider` 打开正确抽屉；
+  - `cliPath`、`homeDir`、`cachePath` 与 `AGY_CLI_BIN` 支持前导 `~` / `~/` / `~\` 展开。
+- **同类配置保存、代理脱敏与客户端状态同步修复**：
+  - 修复偏好设置清空 `httpProxy` 无法清除、以及带账号密码代理在任意保存后因脱敏占位符 (`http://***:***@...`) 未被识别而被覆盖写坏的问题；
+  - 修复清空 `baseUrl` / `groupId` 及清除 `codex.oauth`（含 Codex OAuth 登录迁移）因 `undefined` 被丢弃导致旧值残留的问题；
+  - `POST /api/dsh-quota/config` 返回规范化且已脱敏的 `config`，`QuotaController.saveConfig()` 同步更新内存配置并在失败时抛出异常以便界面准确提示错误，同时移除重复触发的刷新调用。
+
+### Improved
+- **Linux 密钥环与诊断提示**：默认系统会话（未设置隔离 `homeDir`）下透传 `DBUS_SESSION_BUS_ADDRESS` 与 `XDG_RUNTIME_DIR` 以便 `agy` CLI 访问系统密钥环；当 `AGY_CLI_BIN` 指向无效路径时在错误提示中明确指出该环境变量。
+
 ## [0.5.0] - 2026-12-02
 
 ### Added
