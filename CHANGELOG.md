@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-03
+
+### Fixed
+- Cursor local login detection now reads the Windows DPAPI-backed `auth.dpapi` store and decrypts the newer Electron Safe Storage `state.vscdb` token envelope when needed.
+
+### Added
+- Added per-service background refresh schedules, including an explicit option to disable automatic refresh while preserving manual refresh.
+
 ## [0.5.1] - 2026-12-03
 
 ### Fixed

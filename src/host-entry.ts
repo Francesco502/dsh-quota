@@ -6,7 +6,7 @@
  * so the bundle keeps the same named exports the previous hand-concatenated build had.
  *
  * @package dsh-quota
- * @version 0.5.1
+ * @version 0.5.2
  */
 export { apply, inject, VERSION } from './index.ts'
 
@@ -22,6 +22,7 @@ export {
   PLUGIN_VERSION,
   formatQuotaResetText,
   getRefreshIntervalSeconds,
+  getProviderRefreshIntervalSeconds,
   windowQuotaKind,
   isQuantified,
 } from './core/types.ts'

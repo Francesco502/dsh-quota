@@ -1,10 +1,10 @@
 # @francescoli/dsh-quota: DSH AI 额度与用量监控插件
 
-[![version](https://img.shields.io/badge/version-v0.5.1-blue.svg)](./package.json)
+[![version](https://img.shields.io/badge/version-v0.5.2-blue.svg)](./package.json)
 [![npm](https://img.shields.io/badge/npm-@francescoli/dsh--quota-CB3837.svg)](https://www.npmjs.com/package/@francescoli/dsh-quota)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](./LICENSE)
 
-> 当前版本：**v0.5.1**
+> 当前版本：**v0.5.2**
 
 专门为 **DeepSeek Harness (DSH)** 打造的全功能 AI 服务额度、余额与用量监控插件。集中监控并展示 **DeepSeek 官方平台**、**Cursor**、**Codex (ChatGPT)**、**Google Antigravity**、**GitHub Copilot**、**OpenAI Platform**、**Anthropic Claude**、**Kimi**、**智谱 GLM**、**MiniMax**、**阿里通义千问**、**火山方舟**、**OpenCode-Go** 及 **OneAPI / NewAPI** 兼容中转的实时剩余额度、用量、充值余额、消耗速率及重置周期。
 
@@ -39,7 +39,9 @@
 
 ---
 
-## 🆕 v0.5.1 / v0.5.0 更新要点
+## 🆕 v0.5.2 / v0.5.1 / v0.5.0 更新要点
+
+- **v0.5.2（Cursor 登录修复与独立刷新计划）**：兼容新版 Cursor 的 DPAPI / Electron Safe Storage 本地登录令牌，并为每个服务提供独立刷新频率与关闭自动刷新选项。
 
 - **v0.5.1（配置升级、路径与保存健壮性修复）**：
   - 支持启动自动清理及保存时同步清除 `quota-config.json` 与 `quota-secrets.json` 中的旧版 `antigravity.oauth` / `autoDetectLocal`；
@@ -90,7 +92,7 @@ dsh plugin --profile web add github:Francesco502/dsh-quota
 1. 安装并**启动一次** DeepSeek Harness Desktop，让它初始化 `$DSH_HOME/profiles/desktop`，然后**完全退出**应用；
 2. 用 **Desktop 自带的命令运行时**（不是 Homebrew / npm 安装的 `dsh`）执行：
    ```bash
-   dsh plugin --profile desktop add @francescoli/dsh-quota@0.5.1
+   dsh plugin --profile desktop add @francescoli/dsh-quota@0.5.2
    ```
 3. 重新打开 Desktop。
 
@@ -105,7 +107,7 @@ npm ci
 npm run typecheck    # tsc --noEmit（host 类型走 types/dsh-shims.d.ts）
 npm run build        # esbuild 产出 lib/index.js + lib/client.js（含 source map）
 npm test             # 类型检查 + legacy 套件 + node:test 全量用例
-npm run validate:release -- --tag v0.5.1
+npm run validate:release -- --tag v0.5.2
 ```
 
 ---

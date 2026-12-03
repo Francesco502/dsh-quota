@@ -155,6 +155,33 @@ const PROVIDER_METAS: Record<string, ProviderMeta> = {
   },
 }
 
+const REFRESH_INTERVAL_OPTIONS = [
+  { value: '', label: '跟随全局' },
+  { value: '10', label: '每 10 秒' },
+  { value: '30', label: '每 30 秒' },
+  { value: '60', label: '每 1 分钟' },
+  { value: '120', label: '每 2 分钟' },
+  { value: '300', label: '每 5 分钟' },
+  { value: '600', label: '每 10 分钟' },
+  { value: '0', label: '关闭自动刷新' },
+]
+
+function refreshOverrideValue(cfg: QuotaConfig, id: string): string {
+  const overrides = cfg.providerRefreshIntervals
+  if (!overrides || !Object.prototype.hasOwnProperty.call(overrides, id)) return ''
+  return String(overrides[id] <= 0 ? 0 : overrides[id])
+}
+
+function refreshScheduleOptions(cfg: QuotaConfig, id: string): string {
+  const selected = refreshOverrideValue(cfg, id)
+  const options = selected !== '' && !REFRESH_INTERVAL_OPTIONS.some(option => option.value === selected)
+    ? [{ value: selected, label: `每 ${selected} 秒` }, ...REFRESH_INTERVAL_OPTIONS]
+    : REFRESH_INTERVAL_OPTIONS
+  return options.map(option =>
+    `<option value="${option.value}" ${option.value === selected ? 'selected' : ''}>${option.label}</option>`,
+  ).join('')
+}
+
 const CATEGORY_NAMES: Record<ProviderCategory | 'all', string> = {
   all: '全部服务',
   domestic_llm: '国内大模型',
@@ -1940,6 +1967,18 @@ export function renderQuotaApp(
       </div>
     ` : ''
 
+    const refreshScheduleHtml = provId ? `
+      <div class="drawer-refresh-row" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,0.05));">
+        <div>
+          <span style="font-size: 12.5px; font-weight: 600;">自动刷新</span>
+          ${renderHelp('为此服务单独设置后台刷新频率。选择关闭后仍可手动刷新。')}
+        </div>
+        <select id="drawer-refresh-select" class="quota-input" style="width: 150px;">
+          ${refreshScheduleOptions(cfg, provId)}
+        </select>
+      </div>
+    ` : ''
+
     if (target.kind === 'new_custom' || target.kind === 'custom') {
       const ep = target.kind === 'custom' ? target.endpoint : { id: '', name: '', baseUrl: 'https://api.openai.com', apiKey: '' }
       return `
@@ -1965,6 +2004,7 @@ export function renderQuotaApp(
           <span class="drawer-test-result" id="drawer-test-result" role="status" aria-live="polite"></span>
         </div>
         </div>
+        ${refreshScheduleHtml}
         ${hudMetricsHtml}
       `
     }
@@ -2116,6 +2156,8 @@ export function renderQuotaApp(
       ` : ''}
 
       ${customFieldsHtml}
+
+      ${refreshScheduleHtml}
 
       <div class="drawer-test-row">
         <button type="button" class="quota-btn secondary action btn-drawer-test">测试连接</button>
@@ -2464,7 +2506,7 @@ export function renderQuotaApp(
         if (configuredItems.length === 0) {
           tableBodyContent = `
             <tr>
-              <td colspan="5" style="text-align: center; color: var(--dsw-alias-label-tertiary); padding: 42px 14px;">
+              <td colspan="6" style="text-align: center; color: var(--dsw-alias-label-tertiary); padding: 42px 14px;">
                 暂无已添加的服务，请点击右上角「+ 添加服务」开始接入平台
               </td>
             </tr>
@@ -2500,6 +2542,11 @@ export function renderQuotaApp(
                     <input type="checkbox" class="switch-hud cb-show-hud" data-id="${item.id}" aria-label="在悬浮球展示 ${esc(item.name)}" ${isHudOn ? 'checked' : ''} />
                     <span class="quota-switch-slider"></span>
                   </label>
+                </td>
+                <td style="width: 138px; text-align: center;" data-label="自动刷新">
+                  <select class="quota-input service-refresh-select" data-id="${item.id}" aria-label="${esc(item.name)}自动刷新" style="width: 128px; padding: 4px 6px;">
+                    ${refreshScheduleOptions(cfg, item.id)}
+                  </select>
                 </td>
                 <td style="width: 108px; text-align: right;" data-label="操作">
                   <div style="display: inline-flex; align-items: center; gap: 4px;">
@@ -2556,6 +2603,7 @@ export function renderQuotaApp(
                   <th>服务名称</th>
                   <th style="width: 72px; text-align: center;">看板</th>
                   <th style="width: 72px; text-align: center;">悬浮球</th>
+                  <th style="width: 138px; text-align: center;">自动刷新</th>
                   <th style="width: 108px; text-align: right;">操作</th>
                 </tr>
               </thead>
@@ -3118,6 +3166,31 @@ export function renderQuotaApp(
       })
     })
 
+    // Services Table: independent background refresh schedule.
+    container.querySelectorAll('.service-refresh-select').forEach(select => {
+      select.addEventListener('change', async (event) => {
+        event.stopPropagation()
+        const id = select.getAttribute('data-id')
+        if (!id) return
+        const value = (select as HTMLSelectElement).value
+        const currentCfg = controller.getSnapshot().config || {}
+        const providerRefreshIntervals = { ...(currentCfg.providerRefreshIntervals || {}) }
+        if (value === '') {
+          delete providerRefreshIntervals[id]
+        } else {
+          const seconds = Number(value)
+          if (!Number.isFinite(seconds) || seconds < 0) return
+          providerRefreshIntervals[id] = seconds
+        }
+        try {
+          await controller.saveConfig({ ...currentCfg, providerRefreshIntervals })
+          showToast(value === '0' ? '已关闭此服务的自动刷新' : '此服务的刷新频率已更新', 'info')
+        } catch (err: any) {
+          showToast(`更新失败: ${err.message}`, 'error')
+        }
+      })
+    })
+
     // Services Table: Drag & Drop Sorting (Draggable ONLY on the handle icon to avoid blocking button clicks)
     let draggedId: string | null = null
     container.querySelectorAll('.sort-drag-handle').forEach(handleEl => {
@@ -3323,6 +3396,15 @@ export function renderQuotaApp(
         if (!activeDrawerTarget) return
         const currentCfg = controller.getSnapshot().config || {}
         const customNameInput = container.querySelector('#drawer-custom-name-input') as HTMLInputElement | null
+        const refreshSelect = container.querySelector('#drawer-refresh-select') as HTMLSelectElement | null
+        const refreshProviderId = activeDrawerTarget.kind === 'custom'
+          ? activeDrawerTarget.endpoint.id
+          : (activeDrawerTarget.kind === 'new_custom' ? '' : activeDrawerTarget.id)
+        const providerRefreshIntervals = { ...(currentCfg.providerRefreshIntervals || {}) }
+        if (refreshSelect && refreshProviderId) {
+          if (refreshSelect.value === '') delete providerRefreshIntervals[refreshProviderId]
+          else providerRefreshIntervals[refreshProviderId] = Number(refreshSelect.value)
+        }
 
         const metricCbs = container.querySelectorAll<HTMLInputElement>('.cb-hud-metric')
         const targetProvId = activeDrawerTarget.kind === 'custom'
@@ -3384,6 +3466,7 @@ export function renderQuotaApp(
               enabledProviders,
               floatingHudProviders,
               floatingHudMetrics: updatedFloatingMetrics,
+              providerRefreshIntervals,
               providerOrder,
               customNames: {
                 ...(currentCfg.customNames || {}),
@@ -3468,6 +3551,7 @@ export function renderQuotaApp(
             enabledProviders,
             floatingHudProviders,
             floatingHudMetrics: updatedFloatingMetrics,
+            providerRefreshIntervals,
             providerOrder,
             customNames: updatedCustomNames,
             [prov]: {
