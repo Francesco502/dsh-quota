@@ -38,6 +38,8 @@ export const DEFAULT_PROVIDER_ORDER = [
   'custom_api',
 ]
 
+const PANEL_OPEN_REFRESH_INTERVAL_MS = 60 * 1000
+
 export interface PanelSnapshot {
   panelOpen: boolean
   loading: boolean
@@ -67,6 +69,10 @@ export class QuotaController {
   private testResults: Record<string, TestConnectionResult> = {}
   private refreshingProviders = new Set<string>()
   private lastUpdated = 0
+  /** Completion time of the latest successful all-card fetch. */
+  private lastCardsRefreshedAt = 0
+  /** Start time of the latest panel-open refresh, successful or not. */
+  private lastPanelOpenRefreshStartedAt = 0
   private activeTab: 'overview' | 'settings' = 'overview'
   private activeCategory: 'all' | ProviderCategory = 'all'
   private collapsedGroups = new Set<string>()
@@ -289,7 +295,20 @@ export class QuotaController {
     if (this.panelOpen) return
     this.panelOpen = true
     this.emit()
-    void this.refresh()
+    // Opening the panel should show fresh numbers, but never hammer the
+    // providers' account endpoints: force a refresh at most once a minute.
+    // Track the open attempt separately so failures are throttled too, and use
+    // the last all-card fetch rather than lastUpdated because a single-card
+    // refresh must not hide stale provider data from the remaining cards.
+    const now = Date.now()
+    const cardsAreFresh = this.lastCardsRefreshedAt > 0
+      && now - this.lastCardsRefreshedAt < PANEL_OPEN_REFRESH_INTERVAL_MS
+    const openedRecently = this.lastPanelOpenRefreshStartedAt > 0
+      && now - this.lastPanelOpenRefreshStartedAt < PANEL_OPEN_REFRESH_INTERVAL_MS
+    if (!cardsAreFresh && !openedRecently) {
+      this.lastPanelOpenRefreshStartedAt = now
+      void this.refresh(true)
+    }
     void this.loadConfig()
   }
 
@@ -368,6 +387,7 @@ export class QuotaController {
       if (typeof data.lastUpdated === 'number' && Number.isFinite(data.lastUpdated)) {
         this.lastUpdated = data.lastUpdated
       }
+      this.lastCardsRefreshedAt = Date.now()
       this.error = undefined
       this.pruneNotifiedAlarms(this.alarms)
       this.triggerDesktopNotification(this.alarms)

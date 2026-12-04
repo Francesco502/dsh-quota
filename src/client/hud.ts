@@ -6,6 +6,8 @@ import type { QuotaKind } from './api.ts'
 interface HudMetric {
   key: string
   provider: string
+  /** Stable card identity so multi-account cards never collapse into one section. */
+  cardId: string
   /** Full `service · group · window` text; escaped once at the controller boundary. */
   name: string
   /** Service display name for a popover row (ellipsised when the row is too narrow). */
@@ -26,6 +28,8 @@ type FocusTarget = 'host' | 'pause' | 'panel' | null
 const HUD_SIZE = 46
 /** Below this viewport width the popover shrinks and always opens away from the right edge. */
 const NARROW_BREAKPOINT = 640
+const NARROW_POPOVER_WIDTH = 300
+const POPOVER_VIEWPORT_GUTTER = 24
 const POSITION_STORAGE_KEY = 'dsh_quota_hud_pos'
 /** sessionStorage key required by the HUD contract; survives re-mounts in the same tab. */
 const PAUSED_STORAGE_KEY = 'dsh_quota_hud_paused'
@@ -188,7 +192,7 @@ function computePopoverPlacement(position: HudPosition, viewportWidth: number): 
     }
   }
 
-  const cardWidth = Math.min(220, viewportWidth - 24)
+  const cardWidth = Math.min(NARROW_POPOVER_WIDTH, viewportWidth - POPOVER_VIEWPORT_GUTTER)
   const roomLeft = position.x + HUD_SIZE - 8
   const roomRight = viewportWidth - position.x - 8
   if (roomLeft >= cardWidth) return { vertical, horizontal: 'pop-right' }
@@ -539,63 +543,7 @@ export function mountQuotaHud(controller: QuotaController, options: HudMountOpti
       outline: 2px solid var(--q-fg);
       outline-offset: 1px;
     }
-    [data-dsh-quota-hud] .dsh-hud-popover-row {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      min-width: 0;
-      padding: 2px 4px;
-      margin: 0 -4px;
-      border-radius: 6px;
-      font-size: 11px;
-      color: var(--q-fg-2);
-    }
-    [data-dsh-quota-hud] .dsh-hud-popover-row.is-active {
-      background: var(--q-scrim);
-    }
-    [data-dsh-quota-hud] .dsh-hud-popover-service {
-      flex: none;
-      font-size: 9px;
-      font-weight: 700;
-      letter-spacing: 0.3px;
-      text-transform: uppercase;
-      color: var(--q-fg-2);
-    }
-    [data-dsh-quota-hud] .dsh-hud-popover-model {
-      flex: 1 1 auto;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-weight: 600;
-      color: var(--q-fg);
-    }
-    [data-dsh-quota-hud] .dsh-hud-popover-divider {
-      flex: 0 0 auto;
-      color: var(--q-border);
-    }
-    [data-dsh-quota-hud] .dsh-hud-popover-metric {
-      flex: none;
-      padding: 0 5px;
-      border: 1px solid var(--q-border);
-      border-radius: 999px;
-      background: var(--q-scrim);
-      color: var(--q-fg-2);
-      font-size: 9.5px;
-      font-weight: 600;
-      line-height: 1.5;
-      white-space: nowrap;
-    }
-    [data-dsh-quota-hud] .dsh-hud-popover-val {
-      flex: none;
-      color: var(--q-fg);
-      font-weight: 700;
-      font-variant-numeric: tabular-nums;
-    }
-    /* Status colour is a small text accent inside the card, never the whole dial. */
-    [data-dsh-quota-hud] .dsh-hud-popover-val.is-ok { color: var(--q-fg); }
-    [data-dsh-quota-hud] .dsh-hud-popover-val.is-warn { color: var(--q-warn); }
-    [data-dsh-quota-hud] .dsh-hud-popover-val.is-error { color: var(--q-error); }
+    /* Rows are rendered as pill | bar | value sections; see .dsh-hud-item. */
     [data-dsh-quota-hud] .dsh-hud-popover-empty {
       font-size: 11px;
       color: var(--q-fg-2);
@@ -619,6 +567,171 @@ export function mountQuotaHud(controller: QuotaController, options: HudMountOpti
     [data-dsh-quota-hud] .dsh-hud-popover-action:focus-visible {
       outline: 2px solid var(--q-fg);
       outline-offset: 1px;
+    }
+
+    /* ---- Popover: one card per service/model, aligned pill | bar | value ---- */
+    [data-dsh-quota-hud] {
+      --qh-surface: var(--dsw-alias-bg-layer-1, #1e1f23);
+      --qh-tile: var(--dsw-alias-bg-layer-2, #26272c);
+      --qh-line: var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.06));
+      --qh-line-2: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.12));
+      --qh-fg: var(--dsw-alias-label-primary, #e8e8e8);
+      --qh-fg-2: var(--dsw-alias-label-secondary, #9aa0a6);
+      --qh-track: var(--q-track, rgba(255, 255, 255, 0.08));
+      --qh-ok: var(--q-success, #6fa78f);
+      --qh-warn: var(--q-warn, #d0a25f);
+      --qh-err: var(--q-error, #cf827d);
+    }
+    @media (prefers-color-scheme: light) {
+      [data-dsh-quota-hud] {
+        --qh-surface: var(--dsw-alias-bg-layer-1, #ffffff);
+        --qh-tile: var(--dsw-alias-bg-layer-2, #f5f6f7);
+        --qh-line: var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.06));
+        --qh-line-2: var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+        --qh-fg: var(--dsw-alias-label-primary, #1f2328);
+        --qh-fg-2: var(--dsw-alias-label-secondary, #5f6368);
+        --qh-track: var(--q-track, rgba(0, 0, 0, 0.07));
+        --qh-ok: var(--q-success, #3f7a63);
+        --qh-warn: var(--q-warn, #a87526);
+        --qh-err: var(--q-error, #b04a46);
+      }
+    }
+    [data-dsh-quota-hud] .dsh-hud-popover {
+      width: 340px;
+      max-width: calc(100vw - 24px);
+      max-height: min(70vh, 520px);
+      padding: 12px;
+      gap: 10px;
+      border-radius: 14px;
+      border-color: var(--qh-line-2);
+      background: var(--qh-surface);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.2);
+    }
+    [data-dsh-quota-hud].is-narrow .dsh-hud-popover {
+      width: min(${NARROW_POPOVER_WIDTH}px, calc(100vw - ${POPOVER_VIEWPORT_GUTTER}px));
+      max-height: min(320px, calc(100vh - 32px));
+    }
+    [data-dsh-quota-hud] .dsh-hud-popover-title {
+      font-size: 13px;
+      border-bottom: 0;
+      padding: 0 2px;
+    }
+    [data-dsh-quota-hud] .dsh-hud-popover-count {
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: var(--qh-tile);
+      font-size: 10.5px;
+    }
+    [data-dsh-quota-hud] .dsh-hud-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+    [data-dsh-quota-hud] .dsh-hud-sec {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-width: 0;
+      padding: 10px 12px;
+      border: 1px solid var(--qh-line);
+      border-radius: 10px;
+      background: var(--qh-tile);
+    }
+    [data-dsh-quota-hud] .dsh-hud-grphead {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    [data-dsh-quota-hud] .dsh-hud-svc {
+      flex: none;
+      padding: 1px 6px;
+      border: 1px solid var(--qh-line-2);
+      border-radius: 5px;
+      background: var(--qh-surface);
+      color: var(--qh-fg-2);
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    [data-dsh-quota-hud] .dsh-hud-grp {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--qh-fg);
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    [data-dsh-quota-hud] .dsh-hud-item {
+      display: grid;
+      grid-template-columns: 38px minmax(0, 1fr) minmax(0, 76px);
+      align-items: center;
+      gap: 10px;
+      padding: 3px 6px;
+      margin: 0 -6px;
+      border-radius: 7px;
+      transition: background-color 0.15s ease;
+    }
+    [data-dsh-quota-hud] .dsh-hud-item.is-active {
+      background: var(--qh-surface);
+    }
+    [data-dsh-quota-hud] .dsh-hud-pill {
+      justify-self: start;
+      padding: 0 7px;
+      border: 1px solid var(--qh-line-2);
+      border-radius: 999px;
+      color: var(--qh-fg-2);
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1.75;
+      white-space: nowrap;
+    }
+    [data-dsh-quota-hud] .dsh-hud-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--qh-track);
+      overflow: hidden;
+    }
+    [data-dsh-quota-hud] .dsh-hud-track.is-none {
+      background: transparent;
+    }
+    [data-dsh-quota-hud] .dsh-hud-fill {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--qh-ok);
+      transition: width 0.25s ease;
+    }
+    [data-dsh-quota-hud] .dsh-hud-fill.is-warn { background: var(--qh-warn); }
+    [data-dsh-quota-hud] .dsh-hud-fill.is-error { background: var(--qh-err); }
+    [data-dsh-quota-hud] .dsh-hud-amt {
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      justify-self: end;
+      color: var(--qh-fg);
+      font-size: 12.5px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    [data-dsh-quota-hud] .dsh-hud-amt.is-warn { color: var(--qh-warn); }
+    [data-dsh-quota-hud] .dsh-hud-amt.is-error { color: var(--qh-err); }
+    [data-dsh-quota-hud] .dsh-hud-popover-action {
+      padding: 7px 10px;
+      border-color: var(--qh-line-2);
+      border-radius: 9px;
+      color: var(--qh-fg);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      [data-dsh-quota-hud] .dsh-hud-fill,
+      [data-dsh-quota-hud] .dsh-hud-item { transition: none; }
     }
   `
   document.head.appendChild(styleEl)
@@ -1052,6 +1165,7 @@ export function mountQuotaHud(controller: QuotaController, options: HudMountOpti
       return {
         key: makeHudMetricKey(card.provider, groupTitle, window.id),
         provider: card.provider,
+        cardId: card.id,
         name: `${card.name} · ${groupTitle} · ${window.label}`,
         service: card.name,
         model,
@@ -1085,6 +1199,7 @@ export function mountQuotaHud(controller: QuotaController, options: HudMountOpti
         list.push({
           key,
           provider: card.provider,
+          cardId: card.id,
           name: `${card.name} · 账户余额`,
           service: card.name,
           model: '',
@@ -1252,32 +1367,57 @@ export function mountQuotaHud(controller: QuotaController, options: HudMountOpti
         : `额度监控：${ariaText}。按 Enter 展开明细`,
     )
 
-    const popoverRows = metrics.map((m, index) => {
-      const quantifiedRow = isQuantifiedMetric(m)
-      const rowTone = quantifiedRow ? statusTone(m.remainingPercent!) : ''
-      const valueClass = rowTone === '' ? 'dsh-hud-popover-val' : `dsh-hud-popover-val is-${rowTone}`
-      const activeClass = index === activeIndex ? ' is-active' : ''
-
-      // One line, two weights: `service · model` reads as one label, where the
-      // bold service anchors the row and the muted model/group says which quota
-      // of that service it is (Gemini Models vs Claude and GPT models).
-      // `m.model` is already escaped at the controller boundary; it names the
-      // group, or the window when several windows of that group share a pill.
-      const parts = m.name.split(' · ')
-      const modelDetail = compactModelLabel(m.model, parts[0] || '')
-      const displayModel = modelDetail === ''
-        ? ''
-        : `<span class="dsh-hud-popover-divider" aria-hidden="true">·</span><span class="dsh-hud-popover-model">${modelDetail}</span>`
-
-      return `
-        <div class="dsh-hud-popover-row${activeClass}" title="${m.name}">
-          <span class="dsh-hud-popover-service">${getProviderTag(m.provider)}</span>
-          ${displayModel}
-          ${modelDetail !== '' && pillRedundant(modelDetail, m.shortLabel) ? '' : `<span class="dsh-hud-popover-metric">${m.shortLabel}</span>`}
-          <span class="${valueClass}">${metricValueText(m)}</span>
-        </div>
-      `
-    }).join('')
+    // Group by service + model so each provider block reads as its own card,
+    // then order the windows inside a block (5h -> day -> week -> month -> balance)
+    // so every service lists them the same way instead of by API response order.
+    const popoverRows = (() => {
+      const rank = (m: HudMetric): number => {
+        const label = String(m.shortLabel ?? '')
+        if (m.kind === 'balance' || label === '余额') return 90
+        if (/5h|时/.test(label)) return 10
+        if (/日/.test(label)) return 20
+        if (/周/.test(label)) return 30
+        if (/月/.test(label)) return 40
+        return 50
+      }
+      const groups: Array<{ provider: string; service: string; model: string; items: Array<{ m: HudMetric; i: number }> }> = []
+      const byKey = new Map<string, (typeof groups)[number]>()
+      metrics.forEach((m, i) => {
+        // Account/card id belongs in the grouping key. Two accounts of the same
+        // provider can otherwise share a model name and collapse into one card.
+        const key = `${m.provider}||${m.cardId}||${m.model ?? ''}`
+        let group = byKey.get(key)
+        if (group === undefined) {
+          group = { provider: m.provider, service: m.service, model: m.model ?? '', items: [] }
+          byKey.set(key, group)
+          groups.push(group)
+        }
+        group.items.push({ m, i })
+      })
+      for (const group of groups) group.items.sort((a, b) => rank(a.m) - rank(b.m) || a.i - b.i)
+      const sections = groups.map(group => {
+        const groupName = group.model === '' ? group.service : `${group.service} · ${group.model}`
+        const head = `<div class="dsh-hud-grphead"><span class="dsh-hud-svc">${getProviderTag(group.provider)}</span><span class="dsh-hud-grp" title="${groupName}">${groupName}</span></div>`
+        const rows = group.items.map(({ m, i }) => {
+          const quantifiedRow = isQuantifiedMetric(m)
+          const rowTone = quantifiedRow ? statusTone(m.remainingPercent!) : ''
+          const fillClass = rowTone === '' ? '' : ` is-${rowTone}`
+          const activeClass = i === activeIndex ? ' is-active' : ''
+          const remainder = quantifiedRow
+            ? Math.max(0, Math.min(100, Math.round(m.remainingPercent!)))
+            : 0
+          // A ratio gets a bar; balance / liveness keep the slot empty so the
+          // three columns still line up row to row.
+          const track = quantifiedRow
+            ? `<span class="dsh-hud-track"><i class="dsh-hud-fill${fillClass}" style="width:${remainder}%"></i></span>`
+            : '<span class="dsh-hud-track is-none"></span>'
+          const value = quantifiedRow ? `${remainder}%` : metricValueText(m)
+          return `<div class="dsh-hud-item${activeClass}" title="${m.name}"><span class="dsh-hud-pill">${m.shortLabel}</span>${track}<span class="dsh-hud-amt${fillClass}" title="${value}">${value}</span></div>`
+        }).join('')
+        return `<div class="dsh-hud-sec">${head}${rows}</div>`
+      }).join('')
+      return `<div class="dsh-hud-grid">${sections}</div>`
+    })()
 
     // A percentage ring is only legitimate for `usage` windows; balance/liveness/
     // unknown render a neutral dial instead of a fabricated full/empty ring.
