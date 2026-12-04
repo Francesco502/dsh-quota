@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url'
 
 import { CodexProvider } from '../src/providers/codex.ts'
 import { CursorProvider } from '../src/providers/cursor.ts'
+import { decodeCursorSafeStorage } from '../src/providers/cursor-auth.ts'
 import { AntigravityProvider } from '../src/providers/antigravity.ts'
 import {
   AgyCliError,
@@ -38,6 +39,17 @@ import { OpenAIBillingProvider } from '../src/providers/openai-billing.ts'
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 const JSON_HEADERS = { 'content-type': 'application/json' }
+
+test('cursor safe-storage envelope decrypts Electron v10 AES-GCM payloads', async () => {
+  const crypto = await import('node:crypto')
+  const key = Buffer.alloc(32, 7)
+  const nonce = Buffer.alloc(12, 3)
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce)
+  const ciphertext = Buffer.concat([cipher.update('cursor-access-token', 'utf8'), cipher.final()])
+  const payload = Buffer.concat([Buffer.from('v10'), nonce, ciphertext, cipher.getAuthTag()]).toString('base64')
+  assert.equal(decodeCursorSafeStorage(`cursor-safe-storage:v1:${payload}`, key), 'cursor-access-token')
+  assert.equal(decodeCursorSafeStorage('plain-token', key), 'plain-token')
+})
 
 function baseConfig(extra = {}) {
   // `direct` keeps fetchWithProxy on globalThis.fetch (no env proxy, no undici).

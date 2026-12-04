@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-04
+
+### Added
+- 额度窗口改为独立卡片，直接展示剩余百分比、状态色进度条、重置时间和可用时的趋势图。
+- HUD 明细按服务、账号和模型分区，窗口统一按 5h、日、周、月、余额排序，并补充长金额悬停提示。
+
+### Changed
+- 窄屏 HUD 弹层宽度与空间判断统一为 300px，避免靠近屏幕中部时从视口边缘溢出。
+- 浅色模式补齐主文字与次要文字回退色，宿主未提供主题变量时保持可读。
+- 版本号同步升级到 `0.5.4`。
+
+### Fixed
+- 打开面板的强制刷新改为独立节流：刷新失败后快速开关不会重复请求，单卡片刷新也不会掩盖其他服务的旧数据。
+- 关闭自动刷新时，面板顶部正确显示「手动刷新 · 打开时更新」。
+- HUD 长余额和长单位文本不再撑破固定金额列。
+
+## [0.5.3] - 2026-12-03
+
+### Fixed
+- 放宽面板请求的硬超时（8 秒 → 60 秒）。包含 Google Antigravity 官方 `agy` CLI（冷启动约 9–12 秒）的「全部刷新」此前会在 8 秒被前端判定为超时并提示「额度接口请求超时（8 秒未响应）」，而宿主稍后才取回数据；现可正常完成刷新。60 秒同时覆盖多账号/多实例时一轮里分批执行的多个 provider（`agy` 单次超时 30 秒），避免同一误报复现。
+- 为刷新、保存、测活与删除确认等操作补充可见反馈：「全部刷新」按钮在处理时显示「刷新中…」并带旋转动画，保存/确认按钮显示「保存中…/处理中…」的处理中状态；保存不再阻塞在约 10 秒的强制刷新上，操作结束立即给出结果提示与 toast。
+- Cursor 卡片补充额度重置时间：改用 `usage-summary.billingCycleEnd`（年度订阅的 stripe 响应不含 `currentPeriodEnd`），两个额度窗口都会显示具体重置日期与倒计时。
+
+## [0.5.2] - 2026-12-03
+
+### Fixed
+- Cursor local login detection now reads the Windows DPAPI-backed `auth.dpapi` store and decrypts the newer Electron Safe Storage `state.vscdb` token envelope when needed.
+
+### Added
+- Added per-service background refresh schedules, including an explicit option to disable automatic refresh while preserving manual refresh.
+
 ## [0.5.1] - 2026-12-03
 
 ### Fixed

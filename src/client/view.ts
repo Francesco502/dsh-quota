@@ -1,6 +1,12 @@
 import type { QuotaController } from './controller.ts'
 import type { AuthCardItem, QuotaConfig, MetricWindow, ProviderCategory, QuotaSparklinePoint, AccountConfigItem, CustomCompatibleEndpoint } from './api.ts'
-import { makeHudMetricKey, isQuantified, windowQuotaKind } from './api.ts'
+import {
+  makeHudMetricKey,
+  isQuantified,
+  windowQuotaKind,
+  getRefreshIntervalSeconds,
+  getProviderRefreshIntervalSeconds,
+} from './api.ts'
 import { PLUGIN_VERSION } from '../core/types.ts'
 
 interface ProviderMeta {
@@ -153,6 +159,79 @@ const PROVIDER_METAS: Record<string, ProviderMeta> = {
     defaultBaseUrl: 'https://opencode.cc',
     hasBaseUrl: true,
   },
+}
+
+const REFRESH_INTERVAL_OPTIONS = [
+  { value: '', label: '跟随全局' },
+  { value: '10', label: '每 10 秒' },
+  { value: '30', label: '每 30 秒' },
+  { value: '60', label: '每 1 分钟' },
+  { value: '120', label: '每 2 分钟' },
+  { value: '300', label: '每 5 分钟' },
+  { value: '600', label: '每 10 分钟' },
+  { value: '0', label: '关闭自动刷新' },
+]
+
+function refreshOverrideValue(cfg: QuotaConfig, id: string): string {
+  const overrides = cfg.providerRefreshIntervals
+  if (!overrides || !Object.prototype.hasOwnProperty.call(overrides, id)) return ''
+  return String(overrides[id] <= 0 ? 0 : overrides[id])
+}
+
+function refreshScheduleOptions(cfg: QuotaConfig, id: string): string {
+  const selected = refreshOverrideValue(cfg, id)
+  const options = selected !== '' && !REFRESH_INTERVAL_OPTIONS.some(option => option.value === selected)
+    ? [{ value: selected, label: `每 ${selected} 秒` }, ...REFRESH_INTERVAL_OPTIONS]
+    : REFRESH_INTERVAL_OPTIONS
+  return options.map(option =>
+    `<option value="${option.value}" ${option.value === selected ? 'selected' : ''}>${option.label}</option>`,
+  ).join('')
+}
+
+export interface HeaderRefreshStatus {
+  mode: 'manual' | 'mixed' | 'interval'
+  /** Shortest positive interval for mixed schedules, otherwise the active interval. */
+  seconds?: number
+}
+
+/** Summarize the effective background schedules of the currently enabled services. */
+export function getHeaderRefreshStatus(
+  config: QuotaConfig | undefined,
+  cards: AuthCardItem[],
+): HeaderRefreshStatus {
+  const enabledProviders = Array.isArray(config?.enabledProviders)
+    ? new Set(config.enabledProviders)
+    : null
+  const overrides = config?.providerRefreshIntervals
+  const intervals = new Set<number>()
+
+  for (const card of cards) {
+    if (card.status === 'disabled') continue
+    if (enabledProviders !== null && !enabledProviders.has(card.id) && !enabledProviders.has(card.provider)) {
+      continue
+    }
+    const intervalKey = overrides && Object.prototype.hasOwnProperty.call(overrides, card.id)
+      ? card.id
+      : card.provider
+    intervals.add(getProviderRefreshIntervalSeconds(config, intervalKey))
+  }
+
+  if (intervals.size === 0) {
+    if (enabledProviders !== null && enabledProviders.size === 0) return { mode: 'manual', seconds: 0 }
+    intervals.add(getRefreshIntervalSeconds(config))
+  }
+
+  const values = Array.from(intervals)
+  if (values.length === 1) {
+    const seconds = values[0] ?? 0
+    return seconds <= 0 ? { mode: 'manual', seconds: 0 } : { mode: 'interval', seconds }
+  }
+
+  const positive = values.filter(seconds => seconds > 0)
+  return {
+    mode: 'mixed',
+    seconds: positive.length > 0 ? Math.min(...positive) : 0,
+  }
 }
 
 const CATEGORY_NAMES: Record<ProviderCategory | 'all', string> = {
@@ -321,26 +400,38 @@ export function formatClockTime(timestamp: number): string {
   return `${hh}:${mm}`
 }
 
-function renderCircleProgress(remainingPercent: number): string {
-  const size = 32
-  const stroke = 3
-  const radius = (size - stroke) / 2
-  const circumference = 2 * Math.PI * radius
-  const clampedRem = Math.max(0, Math.min(100, Math.round(remainingPercent)))
-  const offset = circumference - (clampedRem / 100) * circumference
-  const color = getQuotaStatusColor(clampedRem)
-  const label = clampedRem <= 0 ? '额度已用尽 0%' : `剩余 ${clampedRem}%`
+/** Known English window labels -> concise zh-CN labels; anything else passes through. */
+function qZhLabel(label: string): string {
+  const map: Record<string, string> = {
+    'Weekly Limit': '周限额',
+    '5-Hour Limit': '5 小时限额',
+    '5-Hour Rolling Limit': '5 小时限额',
+    'Monthly Limit': '月限额',
+    'Daily Limit': '日限额',
+    'Codex Credits': 'Codex 余额',
+  }
+  return map[String(label ?? '').trim()] ?? label
+}
 
-  return `
-    <div class="row-ring${clampedRem <= 0 ? ' is-zero' : ''}${clampedRem >= 100 ? ' is-wide' : ''}" role="img" aria-label="${label}" title="${label}">
-      <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" shape-rendering="geometricPrecision" aria-hidden="true">
-        <circle cx="${size / 2}" cy="${size / 2}" r="${radius}" stroke-width="${stroke}" fill="none" style="stroke: var(--q-track);"/>
-        <circle cx="${size / 2}" cy="${size / 2}" r="${radius}" stroke-width="${stroke}" fill="none"
-          style="stroke: ${color}; stroke-dasharray: ${circumference}; stroke-dashoffset: ${offset}; stroke-linecap: round; transition: stroke-dashoffset 0.3s ease, stroke 0.3s ease;"/>
-      </svg>
-      <span class="row-ring-label" style="color: ${color};">${clampedRem}%</span>
-    </div>
-  `
+/**
+ * Order windows by length so every service lists them the same way
+ * (5h -> day -> week -> month -> balance) instead of by API response order.
+ */
+function qWindowRank(win: MetricWindow): number {
+  if (windowQuotaKind(win) === 'balance') return 90
+  const text = `${win.windowKind ?? ''} ${win.id ?? ''} ${win.label ?? ''}`.toLowerCase()
+  if (/5h|5-hour|hour/.test(text)) return 10
+  if (/daily|day|日/.test(text)) return 20
+  if (/week|周/.test(text)) return 30
+  if (/month|月/.test(text)) return 40
+  return 50
+}
+
+function qSortWindows(windows: MetricWindow[]): MetricWindow[] {
+  return windows
+    .map((win, index) => ({ win, index }))
+    .sort((a, b) => qWindowRank(a.win) - qWindowRank(b.win) || a.index - b.index)
+    .map(item => item.win)
 }
 
 /**
@@ -353,11 +444,11 @@ function renderSparklineSvg(points?: QuotaSparklinePoint[]): string {
     ? points.filter((point) => point !== null && point !== undefined && typeof point.r === 'number' && Number.isFinite(point.r))
     : []
   if (valid.length < 2) {
-    return `<span class="spark-empty" title="需要至少 2 个采样点才能绘制趋势">数据积累中</span>`
+    return ''
   }
   const recent = valid.slice(-7)
   if (recent.every((point) => Math.round(point.r) <= 0)) {
-    return `<span class="spark-empty" title="近 7 天没有记录到消耗">近 7 天无消耗</span>`
+    return ''
   }
   const barLabel = (point: QuotaSparklinePoint): string => {
     const date = new Date(point.t)
@@ -372,6 +463,8 @@ function renderSparklineSvg(points?: QuotaSparklinePoint[]): string {
   }).join('')
   return `<span class="spark-wrap quota-sparkline-wrap" role="img" aria-label="近 7 天相对用量柱状图" title="近 7 天相对用量（按窗口自身归一化）">${bars}</span>`
 }
+
+const REFRESH_ICON_SVG = '<svg class="q-refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10"/><path d="M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>'
 
 function showToast(message: string, type: 'success' | 'error' | 'info' = 'success'): void {
   if (typeof document === 'undefined') return
@@ -390,11 +483,35 @@ function showToast(message: string, type: 'success' | 'error' | 'info' = 'succes
   }, 2600)
 }
 
+/**
+ * Put an action button into a visible busy state (disabled + inline spinner +
+ * optional label) for the duration of an async action, then restore it. Without
+ * this, a button whose handler awaits a save gives no sign it was pressed.
+ */
+function setButtonBusy(btn: HTMLButtonElement | null, busy: boolean, busyLabel?: string): void {
+  if (!btn) return
+  if (busy) {
+    if (btn.dataset.busy === '1') return
+    btn.dataset.busy = '1'
+    btn.dataset.prevHtml = btn.innerHTML
+    btn.disabled = true
+    btn.classList.add('is-busy')
+    const label = busyLabel ?? (btn.textContent || '').trim()
+    btn.innerHTML = `<span class="q-btn-spinner" aria-hidden="true"></span><span>${esc(label)}</span>`
+  } else {
+    if (btn.dataset.busy !== '1') return
+    btn.dataset.busy = ''
+    btn.disabled = false
+    btn.classList.remove('is-busy')
+    if (btn.dataset.prevHtml !== undefined) btn.innerHTML = btn.dataset.prevHtml
+  }
+}
+
 function showConfirmModal(opts: {
   title: string
   content: string
   confirmText?: string
-  onConfirm: () => void
+  onConfirm: () => void | Promise<void>
 }, onOpen?: (overlay: HTMLElement) => void): void {
   if (typeof document === 'undefined') return
   const overlay = document.createElement('div')
@@ -416,9 +533,18 @@ function showConfirmModal(opts: {
     if (e.target === overlay) close()
   })
   overlay.querySelector('.btn-modal-cancel')?.addEventListener('click', close)
-  overlay.querySelector('.btn-modal-confirm')?.addEventListener('click', () => {
-    close()
-    opts.onConfirm()
+  const confirmBtn = overlay.querySelector('.btn-modal-confirm') as HTMLButtonElement | null
+  confirmBtn?.addEventListener('click', async () => {
+    if (!confirmBtn || confirmBtn.disabled) return
+    setButtonBusy(confirmBtn, true, '处理中…')
+    try {
+      await opts.onConfirm()
+    } catch {
+      // onConfirm handlers already show their own failure toast.
+    } finally {
+      setButtonBusy(confirmBtn, false)
+      close()
+    }
   })
 }
 
@@ -883,6 +1009,28 @@ export function renderQuotaApp(
     .btn-card-refresh.spinning svg {
       animation: spin 0.75s linear infinite;
     }
+    /* Symmetric SVG so the rotation pivot sits on the visual centre of the glyph
+       (the old text "↻" spun around an asymmetric font bounding box). */
+    .q-refresh-icon {
+      display: block;
+      flex: none;
+      transform-origin: center;
+    }
+    .btn-card-refresh.spinning .q-refresh-icon,
+    .btn-row-test.spinning svg,
+    #btn-refresh.spinning .q-refresh-icon {
+      animation: spin 0.75s linear infinite;
+    }
+    .q-btn-spinner {
+      width: 12px;
+      height: 12px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      display: inline-block;
+      animation: spin 0.7s linear infinite;
+    }
+    .quota-btn.is-busy { opacity: 0.9; cursor: progress; }
     @keyframes spin {
       from { transform: rotate(0deg); }
       to { transform: rotate(360deg); }
@@ -1729,23 +1877,14 @@ export function renderQuotaApp(
     .quota-icon-btn { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; }
     .quota-icon-btn.danger:hover { color: var(--q-error); background: color-mix(in srgb, var(--q-error) 12%, transparent); }
 
-    /* Ring: 32px with the percentage inside; the textual percentage is gone. */
+    /* Right-hand metric column for balance / connectivity / unknown windows. */
     .row-right-metric { display: flex; align-items: center; gap: 10px; flex: none; }
-    .row-ring { position: relative; width: 32px; height: 32px; flex: none; }
-    .row-ring svg { display: block; transform: rotate(-90deg); }
-    .row-ring .row-ring-label {
-      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-      font-size: 10px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
-    }
-    .row-ring.is-zero .row-ring-label { color: var(--q-error); }
-    .row-ring.is-wide .row-ring-label { font-size: 9px; }
 
     /* Sparkline: bars, baseline, last point emphasised; no fabricated line. */
     .spark-wrap { width: 84px; height: 26px; display: inline-flex; align-items: flex-end; gap: 2px; position: relative; }
     .spark-wrap::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; border-top: 1px dashed var(--q-border-1); }
     .spark-bar { flex: 1; border-radius: 2px 2px 0 0; background: color-mix(in srgb, var(--q-fg-3) 45%, transparent); min-height: 2px; }
     .spark-bar.is-last { background: var(--q-fg-2); }
-    .spark-empty { font-size: var(--q-font-xs); color: var(--q-fg-3); white-space: nowrap; }
 
     /* Provenance badge: official / local / estimate, with full source on hover. */
     .quota-provenance {
@@ -1840,6 +1979,100 @@ export function renderQuotaApp(
       .summary-card-val { font-size: 18px; }
       .quota-title { font-size: 16px; }
       #btn-refresh { font-size: 12px; }
+    }
+
+    /* ---- Window tiles: label + large remainder + bar + reset time ---- */
+    .official-long-card.q-win-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 10px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+    }
+    .q-win-grid > .card-row {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 9px;
+      min-width: 0;
+      padding: 12px 14px;
+      border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
+      border-radius: 10px;
+      background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.04));
+      border-bottom-width: 1px;
+    }
+    .q-win-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 0;
+    }
+    .q-win-head .row-main-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .q-win-pct {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 1px;
+      flex: none;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .q-win-pct b {
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: -0.02em;
+    }
+    .q-win-pct i {
+      font-style: normal;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .q-win-pct em {
+      margin-left: 5px;
+      font-style: normal;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--dsw-alias-label-tertiary, var(--q-fg-3));
+    }
+    .q-win-bar {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--q-track, rgba(0, 0, 0, 0.08));
+      overflow: hidden;
+    }
+    .q-win-bar > span {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      transition: width 0.3s ease;
+    }
+    .q-win-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+    .q-win-foot .row-sub-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--dsw-alias-label-tertiary, var(--q-fg-3));
+      font-size: 11.5px;
+    }
+    .q-win-grid > .card-row:not(.q-win) {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .q-win-bar > span { transition: none; }
     }
   `
   document.head.appendChild(styleEl)
@@ -1940,6 +2173,18 @@ export function renderQuotaApp(
       </div>
     ` : ''
 
+    const refreshScheduleHtml = provId ? `
+      <div class="drawer-refresh-row" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,0.05));">
+        <div>
+          <span style="font-size: 12.5px; font-weight: 600;">自动刷新</span>
+          ${renderHelp('为此服务单独设置后台刷新频率。选择关闭后仍可手动刷新。')}
+        </div>
+        <select id="drawer-refresh-select" class="quota-input" style="width: 150px;">
+          ${refreshScheduleOptions(cfg, provId)}
+        </select>
+      </div>
+    ` : ''
+
     if (target.kind === 'new_custom' || target.kind === 'custom') {
       const ep = target.kind === 'custom' ? target.endpoint : { id: '', name: '', baseUrl: 'https://api.openai.com', apiKey: '' }
       return `
@@ -1965,6 +2210,7 @@ export function renderQuotaApp(
           <span class="drawer-test-result" id="drawer-test-result" role="status" aria-live="polite"></span>
         </div>
         </div>
+        ${refreshScheduleHtml}
         ${hudMetricsHtml}
       `
     }
@@ -2116,6 +2362,8 @@ export function renderQuotaApp(
       ` : ''}
 
       ${customFieldsHtml}
+
+      ${refreshScheduleHtml}
 
       <div class="drawer-test-row">
         <button type="button" class="quota-btn secondary action btn-drawer-test">测试连接</button>
@@ -2273,7 +2521,7 @@ export function renderQuotaApp(
                 const groupKey = `${card.id}::${group.title}::${gIdx}`
                 const isCollapsed = state.collapsedGroups.has(groupKey)
 
-                const rowsHtml = group.windows.map(win => {
+                const rowsHtml = qSortWindows(group.windows).map(win => {
                   const kind = windowQuotaKind(win)
                   const quantified = isQuantified(win)
                   const subText = formatWindowSubtitle(win)
@@ -2289,7 +2537,7 @@ export function renderQuotaApp(
                     return `
                       <div class="card-row">
                         <div class="row-left-content">
-                          <span class="row-main-label" title="${win.label}">${win.label}</span>
+                          <span class="row-main-label" title="${win.label}">${qZhLabel(win.label)}</span>
                           <span class="row-sub-label" title="${subText}">${subText}</span>
                         </div>
                         <div class="row-right-metric">
@@ -2333,15 +2581,23 @@ export function renderQuotaApp(
                   }
 
                   const rem = Math.max(0, Math.min(100, Math.round(win.remainingPercent)))
+                  const qColor = getQuotaStatusColor(rem)
+                  const qLabel = qZhLabel(win.label)
+                  // The subtitle already leads with "已用 N%"; the tile shows the
+                  // remainder, so drop the duplicated prefix and keep the reset time.
+                  const qFoot = String(subText ?? '').replace(/^已用\s*\d+%\s*·\s*/, '')
                   return `
-                    <div class="card-row">
-                      <div class="row-left-content">
-                        <span class="row-main-label" title="${esc(win.label)}">${win.label}</span>
-                        <span class="row-sub-label" title="${esc(subText)}">${subText}</span>
+                    <div class="card-row q-win">
+                      <div class="q-win-head">
+                        <span class="row-main-label" title="${win.label}">${qLabel}</span>
+                        <span class="q-win-pct" style="color: ${qColor};"><b>${rem}</b><i>%</i><em>剩余</em></span>
                       </div>
-                      <div class="row-right-metric">
+                      <div class="q-win-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${rem}" aria-label="${qLabel} 剩余 ${rem}%">
+                        <span style="width: ${rem}%; background: ${qColor};"></span>
+                      </div>
+                      <div class="q-win-foot">
+                        <span class="row-sub-label" title="${subText}">${qFoot}</span>
                         ${renderSparklineSvg(card.sparkline)}
-                        ${renderCircleProgress(rem)}
                       </div>
                     </div>
                   `
@@ -2355,7 +2611,7 @@ export function renderQuotaApp(
                       <span>${esc(group.title)} (${group.windows.length})</span>
                       <span class="group-toggle" style="font-size: 11px; opacity: 0.7;">${isCollapsed ? '展开 ▸' : '收起 ▾'}</span>
                     </div>
-                    <div class="official-long-card" style="display: ${isCollapsed ? 'none' : 'block'};">
+                    <div class="official-long-card q-win-grid" style="display: ${isCollapsed ? 'none' : 'grid'};">
                       ${rowsHtml}
                     </div>
                   </div>
@@ -2388,7 +2644,7 @@ export function renderQuotaApp(
                   <div class="auth-card-meta">
                     ${rateBadge}
                     ${card.account ? `<span class="auth-host" title="${esc(card.account)}">${esc(card.account)}</span>` : ''}
-                    <button class="btn-card-refresh ${isRefreshing ? 'spinning' : ''}" data-refresh-id="${card.id}" aria-label="刷新 ${esc(card.name)}" title="刷新此服务">↻</button>
+                    <button class="btn-card-refresh ${isRefreshing ? 'spinning' : ''}" data-refresh-id="${card.id}" aria-label="刷新 ${esc(card.name)}" title="刷新此服务">${REFRESH_ICON_SVG}</button>
                     ${actionBtn}
                   </div>
                 </div>
@@ -2464,7 +2720,7 @@ export function renderQuotaApp(
         if (configuredItems.length === 0) {
           tableBodyContent = `
             <tr>
-              <td colspan="5" style="text-align: center; color: var(--dsw-alias-label-tertiary); padding: 42px 14px;">
+              <td colspan="6" style="text-align: center; color: var(--dsw-alias-label-tertiary); padding: 42px 14px;">
                 暂无已添加的服务，请点击右上角「+ 添加服务」开始接入平台
               </td>
             </tr>
@@ -2500,6 +2756,11 @@ export function renderQuotaApp(
                     <input type="checkbox" class="switch-hud cb-show-hud" data-id="${item.id}" aria-label="在悬浮球展示 ${esc(item.name)}" ${isHudOn ? 'checked' : ''} />
                     <span class="quota-switch-slider"></span>
                   </label>
+                </td>
+                <td style="width: 138px; text-align: center;" data-label="自动刷新">
+                  <select class="quota-input service-refresh-select" data-id="${item.id}" aria-label="${esc(item.name)}自动刷新" style="width: 128px; padding: 4px 6px;">
+                    ${refreshScheduleOptions(cfg, item.id)}
+                  </select>
                 </td>
                 <td style="width: 108px; text-align: right;" data-label="操作">
                   <div style="display: inline-flex; align-items: center; gap: 4px;">
@@ -2542,8 +2803,8 @@ export function renderQuotaApp(
             </div>
             <div style="display: flex; gap: 8px; align-items: center;">
               <button type="button" class="quota-btn action btn-add-service">+ 添加服务</button>
-              <button type="button" class="quota-btn secondary action btn-test-all">
-                ${state.testingAll ? '测活中...' : '一键全部测活'}
+              <button type="button" class="quota-btn secondary action btn-test-all" ${state.testingAll ? 'disabled' : ''}>
+                ${state.testingAll ? '<span class="q-btn-spinner" aria-hidden="true"></span><span>测活中…</span>' : '一键全部测活'}
               </button>
             </div>
           </div>
@@ -2556,6 +2817,7 @@ export function renderQuotaApp(
                   <th>服务名称</th>
                   <th style="width: 72px; text-align: center;">看板</th>
                   <th style="width: 72px; text-align: center;">悬浮球</th>
+                  <th style="width: 138px; text-align: center;">自动刷新</th>
                   <th style="width: 108px; text-align: right;">操作</th>
                 </tr>
               </thead>
@@ -2751,14 +3013,27 @@ export function renderQuotaApp(
     }
 
     const lastUpdatedClock = formatClockTime(state.lastUpdated)
-    const headerRefreshSec = state.config?.refreshIntervalSeconds ?? 60
+    const headerRefresh = getHeaderRefreshStatus(
+      state.config,
+      state.allCards.length > 0 ? state.allCards : state.cards,
+    )
+    const headerRefreshSec = headerRefresh.seconds && headerRefresh.seconds > 0
+      ? headerRefresh.seconds
+      : 60
     const dataAgeMs = state.lastUpdated > 0 ? Date.now() - state.lastUpdated : 0
-    const dataIsStale = state.lastUpdated > 0 && dataAgeMs > Math.max(120000, headerRefreshSec * 2000)
+    const dataIsStale = headerRefresh.mode !== 'manual'
+      && state.lastUpdated > 0
+      && dataAgeMs > Math.max(120000, headerRefreshSec * 2000)
     const relativeUpdated = formatRelativeTime(state.lastUpdated)
     const lastUpdatedLabel = lastUpdatedClock !== ''
       ? `最后更新 ${lastUpdatedClock}${relativeUpdated !== '' ? `（${relativeUpdated}）` : ''}`
       : '尚未更新'
     const headerRefreshLabel = headerRefreshSec < 60 ? `${headerRefreshSec} 秒` : `${Math.round(headerRefreshSec / 60)} 分钟`
+    const headerRefreshText = headerRefresh.mode === 'manual'
+      ? '手动刷新 · 打开时更新'
+      : headerRefresh.mode === 'mixed'
+        ? '按服务设置刷新'
+        : `每 ${headerRefreshLabel}刷新`
     const errorBannerHtml = state.error
       ? `
         <div class="quota-error-banner" role="alert">
@@ -2778,7 +3053,7 @@ export function renderQuotaApp(
             <span class="quota-version-tag">v${PLUGIN_VERSION}</span>
             <span class="quota-updated-tag${dataIsStale ? ' is-stale' : ''}" role="status"
               title="${dataIsStale ? '数据超过两个刷新周期未更新，可能已过期' : '数据最后更新时间'}">${lastUpdatedLabel}${dataIsStale ? ' · 可能已过期' : ''}</span>
-            <span class="quota-refresh-interval" data-goto-prefs role="button" tabindex="0" title="前往偏好设置">每 ${headerRefreshLabel}刷新</span>
+            <span class="quota-refresh-interval" data-goto-prefs role="button" tabindex="0" title="前往偏好设置">${headerRefreshText}</span>
             ${state.loading ? '<span class="quota-refresh-interval" role="status">正在刷新…</span>' : ''}
           </div>
           <div class="quota-header-actions">
@@ -2786,8 +3061,8 @@ export function renderQuotaApp(
               <button id="tab-overview" role="tab" aria-selected="${state.activeTab === 'overview'}" class="quota-tab-btn ${state.activeTab === 'overview' ? 'active' : ''}">监控看板</button>
               <button id="tab-settings" role="tab" aria-selected="${state.activeTab === 'settings'}" class="quota-tab-btn ${state.activeTab === 'settings' ? 'active' : ''}">设置</button>
             </div>
-            <button id="btn-refresh" class="quota-btn secondary" aria-label="全部刷新" title="全部刷新">
-              <span aria-hidden="true">↻</span><span class="btn-label">全部刷新</span>
+            <button id="btn-refresh" class="quota-btn secondary ${state.loading ? 'spinning' : ''}" aria-label="${state.loading ? '刷新中' : '全部刷新'}" title="全部刷新" aria-busy="${state.loading}" ${state.loading ? 'disabled' : ''}>
+              ${REFRESH_ICON_SVG}<span class="btn-label">${state.loading ? '刷新中…' : '全部刷新'}</span>
             </button>
           </div>
         </div>
@@ -2805,8 +3080,18 @@ export function renderQuotaApp(
     // Navigation events
     container.querySelector('#tab-overview')?.addEventListener('click', () => controller.setTab('overview'))
     container.querySelector('#tab-settings')?.addEventListener('click', () => controller.setTab('settings'))
-    container.querySelector('#btn-refresh')?.addEventListener('click', () => controller.refresh(true))
-    container.querySelector('.btn-retry-refresh')?.addEventListener('click', () => void controller.refresh(true))
+    const announceRefresh = (): void => {
+      const err = controller.getSnapshot().error
+      showToast(err ? `刷新失败：${err}` : '刷新完成', err ? 'error' : 'success')
+    }
+    container.querySelector('#btn-refresh')?.addEventListener('click', async () => {
+      await controller.refresh(true)
+      announceRefresh()
+    })
+    container.querySelector('.btn-retry-refresh')?.addEventListener('click', async () => {
+      await controller.refresh(true)
+      announceRefresh()
+    })
     container.querySelector('.btn-goto-settings')?.addEventListener('click', () => controller.setTab('settings'))
 
     // Overview: Category chips & Accordions
@@ -2823,17 +3108,21 @@ export function renderQuotaApp(
       })
     })
     container.querySelectorAll('.btn-card-refresh').forEach(btn => {
-      btn.addEventListener('click', (e) => {
+      btn.addEventListener('click', async (e) => {
         e.stopPropagation()
         const id = btn.getAttribute('data-refresh-id')
-        if (id) void controller.refreshSingle(id)
+        if (!id) return
+        await controller.refreshSingle(id)
+        announceRefresh()
       })
     })
     container.querySelectorAll('.btn-card-retry').forEach(btn => {
-      btn.addEventListener('click', (e) => {
+      btn.addEventListener('click', async (e) => {
         e.stopPropagation()
         const id = btn.getAttribute('data-retry-id')
-        if (id) void controller.refreshSingle(id)
+        if (!id) return
+        await controller.refreshSingle(id)
+        announceRefresh()
       })
     })
     container.querySelectorAll('[data-group-toggle]').forEach(el => {
@@ -3118,6 +3407,31 @@ export function renderQuotaApp(
       })
     })
 
+    // Services Table: independent background refresh schedule.
+    container.querySelectorAll('.service-refresh-select').forEach(select => {
+      select.addEventListener('change', async (event) => {
+        event.stopPropagation()
+        const id = select.getAttribute('data-id')
+        if (!id) return
+        const value = (select as HTMLSelectElement).value
+        const currentCfg = controller.getSnapshot().config || {}
+        const providerRefreshIntervals = { ...(currentCfg.providerRefreshIntervals || {}) }
+        if (value === '') {
+          delete providerRefreshIntervals[id]
+        } else {
+          const seconds = Number(value)
+          if (!Number.isFinite(seconds) || seconds < 0) return
+          providerRefreshIntervals[id] = seconds
+        }
+        try {
+          await controller.saveConfig({ ...currentCfg, providerRefreshIntervals })
+          showToast(value === '0' ? '已关闭此服务的自动刷新' : '此服务的刷新频率已更新', 'info')
+        } catch (err: any) {
+          showToast(`更新失败: ${err.message}`, 'error')
+        }
+      })
+    })
+
     // Services Table: Drag & Drop Sorting (Draggable ONLY on the handle icon to avoid blocking button clicks)
     let draggedId: string | null = null
     container.querySelectorAll('.sort-drag-handle').forEach(handleEl => {
@@ -3201,15 +3515,11 @@ export function renderQuotaApp(
 
     // Test All connections
     container.querySelector('.btn-test-all')?.addEventListener('click', async () => {
-      const btn = container.querySelector('.btn-test-all') as HTMLButtonElement | null
-      if (btn) btn.textContent = '测活中...'
       try {
         await controller.testAllConnections()
         showToast('一键全部测活完成！', 'info')
       } catch (err: any) {
         showToast('测活失败: ' + err.message, 'error')
-      } finally {
-        if (btn) btn.textContent = '一键全部测活'
       }
     })
 
@@ -3230,6 +3540,8 @@ export function renderQuotaApp(
       const proxyInput = container.querySelector('#pref-proxy-input') as HTMLInputElement | null
 
       const currentCfg = controller.getSnapshot().config || {}
+      const submitBtn = prefForm?.querySelector('button[type="submit"]') as HTMLButtonElement | null
+      setButtonBusy(submitBtn, true, '保存中…')
       try {
         await controller.saveConfig({
           ...currentCfg,
@@ -3242,6 +3554,8 @@ export function renderQuotaApp(
         showToast('偏好设置已保存！', 'success')
       } catch (err: any) {
         showToast(`保存失败: ${err.message}`, 'error')
+      } finally {
+        setButtonBusy(submitBtn, false)
       }
     })
 
@@ -3323,6 +3637,15 @@ export function renderQuotaApp(
         if (!activeDrawerTarget) return
         const currentCfg = controller.getSnapshot().config || {}
         const customNameInput = container.querySelector('#drawer-custom-name-input') as HTMLInputElement | null
+        const refreshSelect = container.querySelector('#drawer-refresh-select') as HTMLSelectElement | null
+        const refreshProviderId = activeDrawerTarget.kind === 'custom'
+          ? activeDrawerTarget.endpoint.id
+          : (activeDrawerTarget.kind === 'new_custom' ? '' : activeDrawerTarget.id)
+        const providerRefreshIntervals = { ...(currentCfg.providerRefreshIntervals || {}) }
+        if (refreshSelect && refreshProviderId) {
+          if (refreshSelect.value === '') delete providerRefreshIntervals[refreshProviderId]
+          else providerRefreshIntervals[refreshProviderId] = Number(refreshSelect.value)
+        }
 
         const metricCbs = container.querySelectorAll<HTMLInputElement>('.cb-hud-metric')
         const targetProvId = activeDrawerTarget.kind === 'custom'
@@ -3377,6 +3700,8 @@ export function renderQuotaApp(
           const providerOrder = Array.isArray(currentCfg.providerOrder) ? [...currentCfg.providerOrder] : [...Object.keys(PROVIDER_METAS)]
           if (!providerOrder.includes(targetId)) providerOrder.push(targetId)
 
+          const drawerSaveBtn = container.querySelector('.btn-drawer-save') as HTMLButtonElement | null
+          setButtonBusy(drawerSaveBtn, true, '保存中…')
           try {
             await controller.saveConfig({
               ...currentCfg,
@@ -3384,6 +3709,7 @@ export function renderQuotaApp(
               enabledProviders,
               floatingHudProviders,
               floatingHudMetrics: updatedFloatingMetrics,
+              providerRefreshIntervals,
               providerOrder,
               customNames: {
                 ...(currentCfg.customNames || {}),
@@ -3394,6 +3720,8 @@ export function renderQuotaApp(
             closeDrawer()
           } catch (err: any) {
             showToast(`保存失败: ${err.message}`, 'error')
+          } finally {
+            setButtonBusy(drawerSaveBtn, false)
           }
           return
         }
@@ -3462,12 +3790,15 @@ export function renderQuotaApp(
               })()
             : (currentCfg as any)[prov]
 
+        const drawerSaveBtn = container.querySelector('.btn-drawer-save') as HTMLButtonElement | null
+        setButtonBusy(drawerSaveBtn, true, '保存中…')
         try {
           await controller.saveConfig({
             ...currentCfg,
             enabledProviders,
             floatingHudProviders,
             floatingHudMetrics: updatedFloatingMetrics,
+            providerRefreshIntervals,
             providerOrder,
             customNames: updatedCustomNames,
             [prov]: {
@@ -3479,6 +3810,8 @@ export function renderQuotaApp(
           closeDrawer()
         } catch (err: any) {
           showToast(`保存失败: ${err.message}`, 'error')
+        } finally {
+          setButtonBusy(drawerSaveBtn, false)
         }
       })
 

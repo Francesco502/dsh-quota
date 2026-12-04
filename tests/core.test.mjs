@@ -358,6 +358,39 @@ test('cache timestamp is the request completion time, not the start time', async
   assert.ok(entry.fetchedAt - startedAt >= 30, 'fetchedAt includes provider latency')
 })
 
+test('per-service refresh overrides control cache TTL and support disabled polling', async () => {
+  const { manager, provider } = await makeManager(async () => usageCard('fake-1', 60))
+  manager.saveConfig({
+    accounts: [{ id: 'fake-1', provider: 'fake', enabled: true }],
+    enabledProviders: ['fake-1'],
+    custom_compatible: [],
+    refreshIntervalSeconds: 60,
+    providerRefreshIntervals: { 'fake-1': 300 },
+  })
+
+  await manager.getQuotaCards(true)
+  assert.equal(provider.calls, 1)
+  manager.cardCache.get('fake-1').fetchedAt = Date.now() - 61_000
+  await manager.getQuotaCards(false)
+  assert.equal(provider.calls, 1, 'a service override controls its own cache TTL')
+
+  manager.saveConfig({
+    accounts: [{ id: 'fake-1', provider: 'fake', enabled: true }],
+    enabledProviders: ['fake-1'],
+    custom_compatible: [],
+    refreshIntervalSeconds: 60,
+    providerRefreshIntervals: { 'fake-1': 0 },
+  })
+  await manager.getQuotaCards(true)
+  assert.equal(provider.calls, 2)
+  await manager.getQuotaCards(false)
+  assert.equal(provider.calls, 2, 'disabled automatic refresh keeps the cached card')
+
+  manager.lastForcedAt.set('fake-1', Date.now() - 6000)
+  await manager.refreshSingleProvider('fake-1')
+  assert.equal(provider.calls, 3, 'manual refresh still bypasses the disabled schedule')
+})
+
 test('failed instances back off exponentially (60 s base, capped at 10 min)', async () => {
   const { manager, provider } = await makeManager(() => {
     throw new Error('boom')

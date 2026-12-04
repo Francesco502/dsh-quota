@@ -17,7 +17,7 @@ import {
   windowQuotaKind,
   makeHudMetricKey,
 } from '../src/client/api.ts'
-import { formatWindowSubtitle, formatClockTime } from '../src/client/view.ts'
+import { formatWindowSubtitle, formatClockTime, getHeaderRefreshStatus } from '../src/client/view.ts'
 import { compactHudAmount } from '../src/client/hud.ts'
 import { alarmNotificationKey, formatErrorForUi, QuotaController } from '../src/client/controller.ts'
 
@@ -209,6 +209,39 @@ test('formatClockTime renders hh:mm and rejects unknown timestamps', () => {
   assert.equal(formatClockTime(NaN), '')
 })
 
+test('header refresh status follows effective per-service schedules', () => {
+  const cards = [
+    { id: 'cursor-a', provider: 'cursor', status: 'ok' },
+    { id: 'cursor-b', provider: 'cursor', status: 'ok' },
+  ]
+
+  assert.deepEqual(
+    getHeaderRefreshStatus({ refreshIntervalSeconds: 60 }, cards),
+    { mode: 'interval', seconds: 60 },
+  )
+  assert.deepEqual(
+    getHeaderRefreshStatus({
+      refreshIntervalSeconds: 60,
+      providerRefreshIntervals: { 'cursor-a': 0, 'cursor-b': 0 },
+    }, cards),
+    { mode: 'manual', seconds: 0 },
+  )
+  assert.deepEqual(
+    getHeaderRefreshStatus({
+      refreshIntervalSeconds: 60,
+      providerRefreshIntervals: { 'cursor-a': 0 },
+    }, cards),
+    { mode: 'mixed', seconds: 60 },
+  )
+  assert.deepEqual(
+    getHeaderRefreshStatus({
+      refreshIntervalSeconds: 60,
+      providerRefreshIntervals: { cursor: 300 },
+    }, cards),
+    { mode: 'interval', seconds: 300 },
+  )
+})
+
 test('alarmNotificationKey is stable per instance/level/window', () => {
   assert.equal(
     alarmNotificationKey({ instanceId: 'deepseek_default', level: 'critical', windowId: '5h' }),
@@ -261,6 +294,56 @@ test('formatErrorForUi always yields readable text', () => {
   assert.equal(formatErrorForUi('boom'), 'boom')
   assert.equal(formatErrorForUi(undefined), '未知错误')
   assert.equal(formatErrorForUi({}), '未知错误')
+})
+
+test('opening the panel throttles failed refreshes and ignores single-card freshness', async () => {
+  const originalNow = Date.now
+  let now = 1_000_000
+  let allCardFetches = 0
+  let failAllCards = true
+
+  Date.now = () => now
+  const fakeApi = {
+    async getConfig() {
+      return {}
+    },
+    async getCards() {
+      allCardFetches += 1
+      if (failAllCards) throw new Error('全部刷新失败')
+      return { cards: [], allCards: [], alarms: [], lastUpdated: now }
+    },
+    async refreshSingle() {
+      return { id: 'demo', provider: 'demo', name: 'Demo', status: 'ok', groups: [] }
+    },
+  }
+  const controller = new QuotaController(fakeApi)
+  const flushAsync = () => new Promise(resolve => setImmediate(resolve))
+
+  try {
+    await controller.loadConfig()
+    controller.open()
+    await flushAsync()
+    assert.equal(allCardFetches, 1)
+
+    // A failed open refresh is still throttled, so rapid close/open cycles do not hammer upstream.
+    controller.close()
+    controller.open()
+    await flushAsync()
+    assert.equal(allCardFetches, 1)
+
+    // A successful single-card refresh updates lastUpdated, but it must not make every other card look fresh.
+    failAllCards = false
+    now += 61_000
+    await controller.refreshSingle('demo')
+    now += 1_000
+    controller.close()
+    controller.open()
+    await flushAsync()
+    assert.equal(allCardFetches, 2)
+  } finally {
+    controller.destroy()
+    Date.now = originalNow
+  }
 })
 
 test('QuotaController.saveConfig syncs masked server config and propagates save errors', async () => {

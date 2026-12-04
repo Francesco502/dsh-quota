@@ -4,6 +4,7 @@ import { getAppStoragePaths } from '../core/paths.ts'
 import { fetchWithProxy } from '../core/fetch.ts'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { readCursorLocalAuth } from './cursor-auth.ts'
 
 interface CursorLogin {
   accessToken: string
@@ -37,17 +38,26 @@ function normalizeEpochMs(value: unknown): number | undefined {
   return parsed < 1e11 ? Math.round(parsed * 1000) : Math.round(parsed)
 }
 
+/**
+ * Reset timestamps arrive in two shapes: epoch seconds/milliseconds from the
+ * stripe endpoint, and ISO strings from `usage-summary` (`billingCycleEnd`).
+ */
+function parseResetTimestamp(value: unknown): number | undefined {
+  const numeric = normalizeEpochMs(value)
+  if (numeric !== undefined) return numeric
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Date.parse(value)
+    if (!Number.isNaN(parsed)) return parsed
+  }
+  return undefined
+}
+
 export class CursorProvider implements IQuotaProvider {
   name = 'cursor'
   category = 'ide' as const
 
-  private databasePaths(): string[] {
-    const paths: string[] = []
-    for (const name of ['Cursor', 'cursor', 'Cursor - Insiders']) {
-      paths.push(...getAppStoragePaths(name, 'User/globalStorage/state.vscdb'))
-      paths.push(...getAppStoragePaths(name, 'User\\globalStorage\\state.vscdb'))
-    }
-    return [...new Set(paths)]
+  private appNames(): string[] {
+    return ['Cursor', 'cursor', 'Cursor - Insiders']
   }
 
   private findLocalLogin(): CursorLogin | null {
@@ -57,28 +67,36 @@ export class CursorProvider implements IQuotaProvider {
       DatabaseSync = requireFromHere('node:sqlite')?.DatabaseSync
     } catch {}
 
-    for (const path of this.databasePaths()) {
-      if (!existsSync(path)) continue
-      try {
-        if (!DatabaseSync) {
-          // If SQLite native binding isn't available, skip local sqlite read gracefully
-          break
+    for (const name of this.appNames()) {
+      const authPaths = getAppStoragePaths(name, 'auth.dpapi')
+      const localStatePaths = getAppStoragePaths(name, 'Local State')
+      const statePaths = [
+        ...getAppStoragePaths(name, 'User/globalStorage/state.vscdb'),
+        ...getAppStoragePaths(name, 'User\\globalStorage\\state.vscdb'),
+      ]
+
+      const localStatePath = localStatePaths.find(candidate => existsSync(candidate)) || localStatePaths[0] || ''
+      // Prefer the state database because it is updated with the active account.
+      // The DPAPI auth file is a migration/fallback store and can lag behind it.
+      if (DatabaseSync) {
+        for (const path of statePaths) {
+          if (!existsSync(path)) continue
+          try {
+            const db = new DatabaseSync(path, { readOnly: true })
+            const rows = db.prepare("SELECT key, value FROM ItemTable WHERE key LIKE 'cursorAuth/%'").all() as Array<{ key: string; value: string }>
+            db.close()
+            const auth = readCursorLocalAuth(authPaths, path, localStatePath, rows)
+            if (auth) return auth
+          } catch {}
         }
-        const db = new DatabaseSync(path, { readOnly: true })
-        const rows = db.prepare("SELECT key, value FROM ItemTable WHERE key LIKE 'cursorAuth/%'").all() as Array<{ key: string; value: string }>
-        db.close()
-        const values = Object.fromEntries(rows.map(row => [row.key, row.value]))
-        const accessToken = values['cursorAuth/accessToken']?.trim()
-        const userId = values['cursorAuth/stripeMembershipAuthId']?.trim()
-        if (accessToken && userId) {
-          return {
-            accessToken,
-            userId,
-            email: values['cursorAuth/cachedEmail'],
-            membershipType: values['cursorAuth/stripeMembershipType'],
-          }
-        }
-      } catch {}
+      }
+
+      // Cursor 3.x also keeps a Windows DPAPI-backed auth.dpapi migration store.
+      for (const authPath of authPaths) {
+        if (!existsSync(authPath)) continue
+        const auth = readCursorLocalAuth([authPath], '', localStatePath, [])
+        if (auth) return auth
+      }
     }
     return null
   }
@@ -208,8 +226,11 @@ export class CursorProvider implements IQuotaProvider {
       const autoUsed = parseFinite(plan.autoPercentUsed) ?? parseFinite(plan.totalPercentUsed)
       const apiUsed = parseFinite(plan.apiPercentUsed)
 
-      // `currentPeriodEnd` may already be milliseconds; normalize both units.
-      let resetTimestamp = normalizeEpochMs(stripe?.currentPeriodEnd)
+      // Annual subscriptions do not expose stripe.currentPeriodEnd at all; the
+      // usage-summary endpoint always carries the current billing cycle as an ISO
+      // string. Prefer that explicit cycle end, then fall back to stripe/month start.
+      let resetTimestamp = parseResetTimestamp(data?.billingCycleEnd)
+      if (resetTimestamp === undefined) resetTimestamp = parseResetTimestamp(stripe?.currentPeriodEnd)
       if (resetTimestamp === undefined && data?.startOfMonth) {
         const d = new Date()
         d.setMonth(d.getMonth() + 1, 1)
@@ -233,7 +254,7 @@ export class CursorProvider implements IQuotaProvider {
         return {
           id: windowId,
           label,
-          subtitle: `${formatQuotaResetText(resetMs, used, isWeekly)} · ${detail}`,
+          subtitle: `${formatQuotaResetText(resetMs, used, isWeekly, true)} · ${detail}`,
           usedPercent: used,
           remainingPercent: remaining,
           quotaKind: 'usage',
@@ -245,8 +266,8 @@ export class CursorProvider implements IQuotaProvider {
 
       const windows: MetricWindow[] = [
         buildWindow('cursor-auto', 'Fast Requests (Cursor 核心模型)', autoUsed, resetTimestamp, true, '包含 Composer / Grok'),
-        // No hardcoded dollar amount: the API window has no fixed $20 allowance.
-        buildWindow('cursor-named', 'Other Models (其他通用模型)', apiUsed, undefined, true, '其他通用模型'),
+        // Both windows share the same billing cycle, so both get the reset time.
+        buildWindow('cursor-named', 'Other Models (其他通用模型)', apiUsed, resetTimestamp, true, '其他通用模型'),
       ]
 
       // warn tracks the worst quantified window (auto OR api), not just auto.

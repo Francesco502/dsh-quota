@@ -38,6 +38,8 @@ export const DEFAULT_PROVIDER_ORDER = [
   'custom_api',
 ]
 
+const PANEL_OPEN_REFRESH_INTERVAL_MS = 60 * 1000
+
 export interface PanelSnapshot {
   panelOpen: boolean
   loading: boolean
@@ -67,6 +69,10 @@ export class QuotaController {
   private testResults: Record<string, TestConnectionResult> = {}
   private refreshingProviders = new Set<string>()
   private lastUpdated = 0
+  /** Completion time of the latest successful all-card fetch. */
+  private lastCardsRefreshedAt = 0
+  /** Start time of the latest panel-open refresh, successful or not. */
+  private lastPanelOpenRefreshStartedAt = 0
   private activeTab: 'overview' | 'settings' = 'overview'
   private activeCategory: 'all' | ProviderCategory = 'all'
   private collapsedGroups = new Set<string>()
@@ -289,7 +295,20 @@ export class QuotaController {
     if (this.panelOpen) return
     this.panelOpen = true
     this.emit()
-    void this.refresh()
+    // Opening the panel should show fresh numbers, but never hammer the
+    // providers' account endpoints: force a refresh at most once a minute.
+    // Track the open attempt separately so failures are throttled too, and use
+    // the last all-card fetch rather than lastUpdated because a single-card
+    // refresh must not hide stale provider data from the remaining cards.
+    const now = Date.now()
+    const cardsAreFresh = this.lastCardsRefreshedAt > 0
+      && now - this.lastCardsRefreshedAt < PANEL_OPEN_REFRESH_INTERVAL_MS
+    const openedRecently = this.lastPanelOpenRefreshStartedAt > 0
+      && now - this.lastPanelOpenRefreshStartedAt < PANEL_OPEN_REFRESH_INTERVAL_MS
+    if (!cardsAreFresh && !openedRecently) {
+      this.lastPanelOpenRefreshStartedAt = now
+      void this.refresh(true)
+    }
     void this.loadConfig()
   }
 
@@ -329,7 +348,21 @@ export class QuotaController {
    * failure is always recorded so the header can show "last updated + failed".
    */
   async refresh(force = false, silent = false): Promise<void> {
-    if (this.inflight !== null) return this.inflight
+    if (this.inflight !== null) {
+      // A manual click must still show feedback even when it joins a background
+      // (silent) poll that is already on the wire; otherwise the button looks dead.
+      if (!silent) {
+        this.loading = true
+        this.emit()
+        try {
+          await this.inflight
+        } finally {
+          this.loading = false
+          this.emit()
+        }
+      }
+      return this.inflight
+    }
     let tracked: Promise<void>
     tracked = this.performRefresh(force, silent).finally(() => {
       if (this.inflight === tracked) this.inflight = null
@@ -354,6 +387,7 @@ export class QuotaController {
       if (typeof data.lastUpdated === 'number' && Number.isFinite(data.lastUpdated)) {
         this.lastUpdated = data.lastUpdated
       }
+      this.lastCardsRefreshedAt = Date.now()
       this.error = undefined
       this.pruneNotifiedAlarms(this.alarms)
       this.triggerDesktopNotification(this.alarms)
@@ -426,8 +460,6 @@ export class QuotaController {
   async saveConfig(cfg: QuotaConfig): Promise<void> {
     const previousConfig = this.config
     this.config = cfg
-    this.loading = true
-    this.emit()
     try {
       const savedConfig = await this.api.saveConfig(cfg)
       if (savedConfig) {
@@ -438,13 +470,16 @@ export class QuotaController {
         } catch {}
       }
       this.startPolling()
-      await this.refresh(true)
+      // Refresh in the background: a forced sweep that includes Google Antigravity's
+      // agy CLI takes ~10s, and awaiting it here made EVERY save button look dead for
+      // ten seconds. Resolve as soon as the config is written; the panel updates when
+      // the silent sweep lands. Errors from the sweep surface through the normal banner.
+      void this.refresh(true, true)
     } catch (err: any) {
       this.config = previousConfig
       this.error = formatErrorForUi(err)
       throw err
     } finally {
-      this.loading = false
       this.emit()
     }
   }

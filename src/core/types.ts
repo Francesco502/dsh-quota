@@ -1,9 +1,9 @@
 /**
  * Data structures for Quota tracking & Single Long Card UI
- * @version 0.5.1
+ * @version 0.5.4
  */
 
-export const PLUGIN_VERSION = '0.5.1'
+export const PLUGIN_VERSION = '0.5.4'
 
 export type ProviderCategory = 'ide' | 'domestic_llm' | 'official_cloud' | 'custom_api'
 export type ProxyMode = 'direct' | 'proxy-required' | 'proxy-preferred'
@@ -194,6 +194,8 @@ export interface QuotaConfig {
   floatingHudMetrics?: string[]
   refreshIntervalMinutes?: number
   refreshIntervalSeconds?: number
+  /** Per-service override in seconds. Use 0 to disable background refresh for that service. */
+  providerRefreshIntervals?: Record<string, number>
   alarmThresholdPercent?: number // Default 15 (%)
   enableNotification?: boolean   // Default true
   
@@ -260,6 +262,18 @@ export function getRefreshIntervalSeconds(config?: QuotaConfig): number {
   return 60
 }
 
+/** Resolve one service's background refresh interval, falling back to the global value. */
+export function getProviderRefreshIntervalSeconds(config: QuotaConfig | undefined, providerOrId: string): number {
+  const overrides = config?.providerRefreshIntervals
+  if (overrides && Object.prototype.hasOwnProperty.call(overrides, providerOrId)) {
+    const override = overrides[providerOrId]
+    if (typeof override === 'number' && Number.isFinite(override)) {
+      return override <= 0 ? 0 : Math.max(5, Math.round(override))
+    }
+  }
+  return getRefreshIntervalSeconds(config)
+}
+
 export interface ProviderResult {
   card: AuthCardItem
 }
@@ -297,14 +311,15 @@ export interface ModelRouteRecommendation {
 /**
  * Standardized reset text formatter across all providers
  */
-export function formatQuotaResetText(resetInput?: string | number | Date, usedPercent = 0, isWeekly = false): string {
-  if (usedPercent <= 0) return '已用 0% · 额度充足'
-  
-  const usedPrefix = `已用 ${usedPercent}%`
+export function formatQuotaResetText(resetInput?: string | number | Date, usedPercent = 0, isWeekly = false, showResetWhenUnused = false): string {
+  const unused = usedPercent <= 0
+  if (unused && (!showResetWhenUnused || !resetInput)) return '已用 0% · 额度充足'
+
+  const usedPrefix = unused ? '已用 0% · 额度充足' : `已用 ${usedPercent}%`
   if (!resetInput) return `${usedPrefix} · 周期重置`
 
   const resetDate = new Date(resetInput)
-  if (isNaN(resetDate.getTime())) return `${usedPrefix} · 周期重置`
+  if (isNaN(resetDate.getTime())) return unused ? '已用 0% · 额度充足' : `${usedPrefix} · 周期重置`
 
   const diffMs = resetDate.getTime() - Date.now()
   if (diffMs <= 0) return `${usedPrefix} · 即将重置`
