@@ -1,9 +1,9 @@
 /**
  * Data structures for Quota tracking & Single Long Card UI
- * @version 0.5.1
+ * @version 0.5.2
  */
 
-export const PLUGIN_VERSION = '0.5.1'
+export const PLUGIN_VERSION = '0.5.2'
 
 export type ProviderCategory = 'ide' | 'domestic_llm' | 'official_cloud' | 'custom_api'
 export type ProxyMode = 'direct' | 'proxy-required' | 'proxy-preferred'

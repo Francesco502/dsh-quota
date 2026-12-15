@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-15
+
+### Fixed
+- **DSH 0.3.0 下 `get_quota_status` Agent Tool 静默未注册**：Cordis 4 对未在 `inject` 中声明的服务属性读取会抛出 `cannot get property "tools" without inject`。此前代码在 `try/catch` 中直接探测 `ctx.tools`，异常被吞掉，导致 `get_quota_status`（查询实时余额/剩余额度/智能路由推荐）在本机 DSH 0.3.0 下从未注册；现将 `tools` 加入插件 `inject`，并将工具注册异常输出到 `console.warn` 便于后续诊断。
+
 ## [0.5.1] - 2026-12-03
 
 ### Fixed

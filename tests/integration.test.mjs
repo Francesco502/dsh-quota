@@ -18,7 +18,7 @@ writeFileSync(
   'utf8',
 )
 
-const { apply } = await import('../src/index.ts')
+const { apply, inject } = await import('../src/index.ts')
 const { QuotaManager } = await import('../src/core/manager.ts')
 
 test('apply registers routes, system prompt and the agent tool', async () => {
@@ -61,6 +61,43 @@ test('apply registers routes, system prompt and the agent tool', async () => {
 
   // Dispose must tear down routes without throwing.
   for (const dispose of disposers) dispose()
+})
+
+test('inject declares tools so Cordis 4 allows ctx.tools access', async () => {
+  // Cordis 4 throws "cannot get property \"tools\" without inject" on a plain
+  // property read unless the plugin declared the service. The previous code
+  // probed ctx.tools inside a try/catch, so the thrown error was swallowed and
+  // get_quota_status silently never registered (DSH 0.3.0 regression report).
+  assert.ok(Array.isArray(inject) && inject.includes('tools'), 'plugin inject must declare tools')
+  assert.ok(inject.includes('systemPrompt'))
+  assert.ok(inject.includes('webServer'))
+
+  const tools = []
+  const declared = new Set(inject)
+  const base = {
+    effect(fn) {
+      const dispose = fn()
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    webServer: { register: () => () => {} },
+    systemPrompt: { section: () => () => {} },
+  }
+  const strictCtx = new Proxy(base, {
+    get(target, prop, receiver) {
+      if (prop === 'tools' && !declared.has('tools')) {
+        throw new Error('cannot get property "tools" without inject')
+      }
+      if (prop === 'tools') {
+        return { register(tool) { tools.push(tool); return () => {} } }
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+
+  apply(strictCtx)
+  assert.equal(tools.length, 1, 'get_quota_status must register under strict inject enforcement')
+  assert.equal(tools[0].name, 'get_quota_status')
+  assert.equal(tools[0].output.schema.type, 'string')
 })
 
 test('routes answer the guarded API and never leak a fake quota', async () => {

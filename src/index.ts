@@ -1,7 +1,7 @@
 /**
  * Host loader entry for dsh-quota plugin.
  * @package dsh-quota
- * @version 0.5.1
+ * @version 0.5.2
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -12,7 +12,11 @@ import { PLUGIN_VERSION } from './core/types.ts'
 import { makeQuotaRoutes } from './routes.ts'
 
 export const VERSION = PLUGIN_VERSION
-export const inject = ['systemPrompt', 'webServer']
+// Cordis 4 enforces `inject` on context property reads: reading ctx.tools without
+// declaring it throws "cannot get property \"tools\" without inject". The old
+// `if (ctx.tools)` probe was swallowed by the surrounding try/catch, so the
+// get_quota_status tool silently stopped registering after a DSH upgrade.
+export const inject = ['systemPrompt', 'webServer', 'tools']
 
 const GUIDANCE = `本机已安装 dsh-quota 插件（DSH AI 额度与用量监控 v${PLUGIN_VERSION}）：侧边栏「额度监控」入口。能力：集中监控并展示 DeepSeek、Cursor、Codex、Google Antigravity、GitHub Copilot、OpenAI Billing、Claude、Kimi、智谱 GLM、MiniMax、通义千问、火山方舟、硅基流动 (SiliconFlow)、OpenRouter、OpenCode-Go 及 OneAPI 中转服务的实时剩余额度、用量及到期重置周期；支持 Gemini 4 Argon 独立周额度、7 天时序趋势 Sparkline、消耗速率计算、一键全部测活与多账号中转管理。在长程编码任务启动前或用户询问额度/模型选择时，可调用 get_quota_status 自动获取各模型实时余量与智能路由推荐。`
 
@@ -113,5 +117,7 @@ export function apply(ctx: Context): void {
     } else if ((ctx as any).agent) {
       ctx.effect(() => registerTool((ctx as any).agent), 'quota: agent tool')
     }
-  } catch {}
+  } catch (err) {
+    console.warn('[dsh-quota] failed to register get_quota_status agent tool:', err)
+  }
 }
