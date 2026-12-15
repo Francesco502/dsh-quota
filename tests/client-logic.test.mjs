@@ -21,12 +21,33 @@ import { formatWindowSubtitle, formatClockTime } from '../src/client/view.ts'
 import { compactHudAmount } from '../src/client/hud.ts'
 import { alarmNotificationKey, formatErrorForUi, QuotaController } from '../src/client/controller.ts'
 
-test('resolveApiBase prefers the desktop transport base', () => {
+test('resolveApiBase keeps HTTP on the desktop page base (dsh-app proxy), not streamBaseUrl', () => {
+  // DSH 0.3.0 desktop: page is dsh-app://app/, __DSH_TRANSPORT__.streamBaseUrl =
+  // http://127.0.0.1:<port>. The Host rejects the cross-origin dsh-app Origin
+  // with 403 (no CORS), so HTTP must use the page base that the shell forwards.
   const base = resolveApiBase({
-    global: { __DSH_TRANSPORT__: { streamBaseUrl: 'https://desktop.local/transport/' } },
-    baseURI: 'https://web.local/app/',
+    global: { __DSH_TRANSPORT__: { streamBaseUrl: 'http://127.0.0.1:63507' } },
+    baseURI: 'dsh-app://app/',
   })
-  assert.equal(base, 'https://desktop.local/transport/')
+  assert.equal(base, 'dsh-app://app/')
+  assert.equal(
+    resolveApiUrl('api/dsh-quota/status', {
+      global: { __DSH_TRANSPORT__: { streamBaseUrl: 'http://127.0.0.1:63507' } },
+      baseURI: 'dsh-app://app/',
+    }),
+    'dsh-app://app/api/dsh-quota/status',
+  )
+})
+
+test('resolveApiBase uses the transport base only when no page base exists', () => {
+  assert.equal(
+    resolveApiBase({ global: { __DSH_TRANSPORT__: { streamBaseUrl: 'http://127.0.0.1:63507' } }, baseURI: undefined }),
+    'http://127.0.0.1:63507',
+  )
+  assert.equal(
+    resolveApiBase({ global: { __DSH_TRANSPORT__: { streamBaseUrl: '   ' } }, baseURI: 'https://web.local/app/' }),
+    'https://web.local/app/',
+  )
 })
 
 test('resolveApiBase falls back to document.baseURI', () => {

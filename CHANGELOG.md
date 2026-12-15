@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-15
+
+### Fixed
+- **DSH 0.3.0 桌面窗口额度面板请求全部 `Failed to fetch`（0 服务）**：桌面页面 origin 是 `dsh-app://app`，而 `__DSH_TRANSPORT__.streamBaseUrl` 是 Host 的 `http://127.0.0.1:<port>`；Host 对 dsh-app Origin 返回 403 且没有 CORS 头，跨源 HTTP 请求被浏览器直接拒绝。HTTP 客户端现改为优先使用页面自身的 `document.baseURI`（Electron 协议代理会把 `dsh-app://app/*` 转发给 Host 并带上私有 cookie），`streamBaseUrl` 仅作为无页面基地址时的兜底；Web 与反向代理子路径行为不变。
+
 ## [0.5.2] - 2026-12-15
 
 ### Fixed

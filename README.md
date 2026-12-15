@@ -1,10 +1,10 @@
 # @francescoli/dsh-quota: DSH AI 额度与用量监控插件
 
-[![version](https://img.shields.io/badge/version-v0.5.2-blue.svg)](./package.json)
+[![version](https://img.shields.io/badge/version-v0.5.3-blue.svg)](./package.json)
 [![npm](https://img.shields.io/badge/npm-@francescoli/dsh--quota-CB3837.svg)](https://www.npmjs.com/package/@francescoli/dsh-quota)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](./LICENSE)
 
-> 当前版本：**v0.5.2**
+> 当前版本：**v0.5.3**
 
 专门为 **DeepSeek Harness (DSH)** 打造的全功能 AI 服务额度、余额与用量监控插件。集中监控并展示 **DeepSeek 官方平台**、**Cursor**、**Codex (ChatGPT)**、**Google Antigravity**、**GitHub Copilot**、**OpenAI Platform**、**Anthropic Claude**、**Kimi**、**智谱 GLM**、**MiniMax**、**阿里通义千问**、**火山方舟**、**OpenCode-Go** 及 **OneAPI / NewAPI** 兼容中转的实时剩余额度、用量、充值余额、消耗速率及重置周期。
 
@@ -39,8 +39,11 @@
 
 ---
 
-## 🆕 v0.5.2 / v0.5.1 / v0.5.0 更新要点
+## 🆕 v0.5.3 / v0.5.2 / v0.5.1 / v0.5.0 更新要点
 
+- **v0.5.3（DSH 0.3.0 桌面端 API 修复）**：
+  - 修复桌面窗口额度面板全部请求失败（「无法连接额度接口：Failed to fetch」、0 服务）的问题：HTTP 请求改用页面自身基地址 `document.baseURI`（桌面为 `dsh-app://app/`，由 Electron 协议代理转发并自动附带 Host cookie），不再跨源请求 `__DSH_TRANSPORT__.streamBaseUrl` 的 `http://127.0.0.1:<port>`；
+  - Web 部署（含反向代理子路径）行为不变。
 - **v0.5.2（DSH 0.3.0 下 Agent Tool 修复）**：
   - 修复 Cordis 4 的 `inject` 强制校验导致 `get_quota_status` 工具静默未注册的问题（`tools` 现已加入插件 `inject`；注册失败改为 `console.warn` 输出）；
   - 面板本身能正常显示余额，但 Agent 无法通过工具查询实时额度/余额的问题由此解决。
@@ -93,7 +96,7 @@ dsh plugin --profile web add github:Francesco502/dsh-quota
 1. 安装并**启动一次** DeepSeek Harness Desktop，让它初始化 `$DSH_HOME/profiles/desktop`，然后**完全退出**应用；
 2. 用 **Desktop 自带的命令运行时**（不是 Homebrew / npm 安装的 `dsh`）执行：
    ```bash
-   dsh plugin --profile desktop add @francescoli/dsh-quota@0.5.2
+   dsh plugin --profile desktop add @francescoli/dsh-quota@0.5.3
    ```
 3. 重新打开 Desktop。
 
@@ -108,7 +111,7 @@ npm ci
 npm run typecheck    # tsc --noEmit（host 类型走 types/dsh-shims.d.ts）
 npm run build        # esbuild 产出 lib/index.js + lib/client.js（含 source map）
 npm test             # 类型检查 + legacy 套件 + node:test 全量用例
-npm run validate:release -- --tag v0.5.2
+npm run validate:release -- --tag v0.5.3
 ```
 
 ---

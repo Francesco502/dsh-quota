@@ -213,24 +213,34 @@ export interface ResolveApiBaseInput {
 }
 
 /**
- * Resolve the base all quota requests are relative to.
+ * Resolve the base all quota HTTP requests are relative to.
  *
- * Desktop injects `globalThis.__DSH_TRANSPORT__.streamBaseUrl`; the web shell
- * serves the plugin from the document origin. Keeping this single sourced keeps
- * absolute `/api/dsh-quota/*` paths from 404-ing when the two differ.
+ * HTTP must ride the PAGE's own base (`document.baseURI`), not the injected
+ * `globalThis.__DSH_TRANSPORT__.streamBaseUrl`:
+ *
+ * - Web: the page base is the Host origin (with any reverse-proxy path prefix).
+ * - Desktop: the page is `dsh-app://app/`; the Electron shell's protocol
+ *   handler forwards every non-static `dsh-app://app` path to the Host with its
+ *   private cookie. `streamBaseUrl` is the Host's `http://127.0.0.1:<port>`
+ *   origin, a DIFFERENT origin from the page; DSH's Host rejects that desktop
+ *   page origin with 403 and answers no CORS headers, so an absolute fetch
+ *   fails as "Failed to fetch" after the DSH 0.3.0 upgrade.
+ * - `streamBaseUrl` remains the correct base for WebSockets (a custom scheme
+ *   cannot host `ws:`); it is only a fallback when no page base exists.
+ *   See dsh-better-sidebar's `hostHttpBase()` / `hostTransportBase()` split.
  */
 export function resolveApiBase(input: ResolveApiBaseInput = {}): string {
   const hasOwn = (key: string): boolean => Object.prototype.hasOwnProperty.call(input, key)
+  const baseURI = hasOwn('baseURI')
+    ? input.baseURI
+    : (typeof document === 'undefined' ? undefined : document.baseURI)
+  if (typeof baseURI === 'string' && baseURI.trim() !== '') return baseURI.trim()
+
   const g = hasOwn('global')
     ? input.global
     : (typeof globalThis === 'undefined' ? undefined : (globalThis as any))
   const transportBase = g?.__DSH_TRANSPORT__?.streamBaseUrl
   if (typeof transportBase === 'string' && transportBase.trim() !== '') return transportBase.trim()
-
-  const baseURI = hasOwn('baseURI')
-    ? input.baseURI
-    : (typeof document === 'undefined' ? undefined : document.baseURI)
-  if (typeof baseURI === 'string' && baseURI.trim() !== '') return baseURI.trim()
   return '/'
 }
 
