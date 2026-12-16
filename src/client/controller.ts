@@ -289,7 +289,9 @@ export class QuotaController {
     if (this.panelOpen) return
     this.panelOpen = true
     this.emit()
-    void this.refresh()
+    // Opening the panel should show fresh numbers, but never hammer the
+    // providers' account endpoints: force a refresh at most once a minute.
+    if (Date.now() - (this.lastUpdated || 0) >= 60 * 1000) void this.refresh(true)
     void this.loadConfig()
   }
 
