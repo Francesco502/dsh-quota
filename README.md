@@ -39,6 +39,8 @@ Open the right Sidebar's page chooser and choose **Usage & quotas** / **Расх
 
 ## Install from this source
 
+The Host plugin requires the Harness sessions service to include live sessions while the persisted session list is cached.
+
 ```sh
 npm run build
 npm test

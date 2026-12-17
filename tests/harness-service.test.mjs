@@ -38,7 +38,7 @@ test('published UI does not display or own the separate router state', () => {
   assert.equal(client.includes('noRouting'), false)
 })
 test('activation requires native accounting, credential, admission and durable storage services', () => {
-  for (const key of ['connection', 'llm', 'credentials', 'sessionQuery', 'sessionProjections', 'storageDomain', 'tools']) assert.ok(inject.includes(key))
+  for (const key of ['connection', 'llm', 'credentials', 'sessions', 'sessionQuery', 'sessionProjections', 'storageDomain', 'tools']) assert.ok(inject.includes(key))
   assert.equal(inject.includes('webServer'), false)
   assert.match(VERSION, /^0\.5\./)
 })

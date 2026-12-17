@@ -7,7 +7,7 @@ import { registerQuotaRoutes, parseUsageQuery, usageForTool } from './harness/ap
 export const VERSION = '0.5.0-secure.1'
 // No raw webServer; unavailable Harness services fail activation rather than
 // falling back to unguarded routes or independent credential files.
-export const inject = ['connection', 'llm', 'credentials', 'sessionQuery', 'sessionProjections', 'storageDomain', 'tools']
+export const inject = ['connection', 'llm', 'credentials', 'sessions', 'sessionQuery', 'sessionProjections', 'storageDomain', 'tools']
 
 /**
  * Shared read interface used by the UI/tool and dependent routing plugins. The
